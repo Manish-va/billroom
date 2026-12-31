@@ -38,4 +38,6 @@ To copy an existing workspace, install `requirements-cloud.txt` and run `python 
 
 Create a Render Blueprint from `render.yaml` in a linked private Git repository. Select the Free web service and enter the six runtime values prompted by Render, including `BILLROOM_SETUP_TOKEN` from `.env`. The bucket name is set in the Blueprint. Never commit the credentials file. Open the Render service URL over HTTPS. An empty workspace uses the setup code for its first owner registration. A migrated workspace already has its original owner. [Render Blueprint settings](https://render.com/docs/blueprint-spec#prompting-for-secret-values)
 
+For manual Web Service setup, use `pip install -r requirements.txt` as the build command and `python server.py` as the start command. Set the bucket name along with the other runtime values. Billroom detects Render and selects cloud storage automatically.
+
 The free web service sleeps after 15 minutes without traffic. PostgreSQL and private Storage hold the data when Render sleeps. Supabase Free can pause an inactive project after one week. [Render Free limits](https://render.com/docs/free) · [Supabase Free limits](https://supabase.com/pricing)

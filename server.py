@@ -610,9 +610,10 @@ def main():
     args.add_argument("--lan-ip", help="Optional IPv4 address for the upload-only Wi-Fi listener")
     args.add_argument("--cloud", action="store_true", help="Use PostgreSQL and private object storage")
     options = args.parse_args()
+    cloud = options.cloud or os.environ.get("RENDER") == "true"
     storage = None
     setup_token = None
-    if options.cloud:
+    if cloud:
         from dotenv import load_dotenv
 
         load_dotenv(ROOT / ".env")
@@ -646,12 +647,12 @@ def main():
                 raise ValueError
         except ValueError:
             args.error("--lan-ip must be the PC's Wi-Fi IPv4 address")
-    host = "0.0.0.0" if options.cloud else "127.0.0.1"
+    host = "0.0.0.0" if cloud else "127.0.0.1"
     public_host = (os.environ.get("BILLROOM_PUBLIC_HOST") or
-                   (os.environ.get("RENDER_EXTERNAL_HOSTNAME") if options.cloud else "") or "").lower()
-    if options.cloud and (lan_ip or not public_host):
+                   (os.environ.get("RENDER_EXTERNAL_HOSTNAME") if cloud else "") or "").lower()
+    if cloud and (lan_ip or not public_host):
         args.error("Cloud mode needs an HTTPS public hostname and does not use --lan-ip")
-    default_port = int(os.environ.get("PORT", "10000")) if options.cloud else 8000
+    default_port = int(os.environ.get("PORT", "10000")) if cloud else 8000
     listen_port = options.port if options.port is not None else default_port
     with BillroomServer((host, listen_port), BillroomHandler) as server:
         server.db_path = db_path
@@ -662,7 +663,7 @@ def main():
         server.upload_only = False
         if public_host:
             server.allowed_hosts.add(public_host)
-        server.secure_cookie = options.cloud or os.environ.get("BILLROOM_SECURE_COOKIE") == "1"
+        server.secure_cookie = cloud or os.environ.get("BILLROOM_SECURE_COOKIE") == "1"
         server.transfer_origin = f"https://{public_host}" if public_host else None
         upload_server = None
         if lan_ip:
