@@ -1,5 +1,6 @@
 import json
 import os
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -25,6 +26,41 @@ BILL_INSTRUCTIONS = (
     "one ride or delivery, quantity may be 1. Leave unclear or missing fields blank, and note anything that needs "
     "review in warnings. Do not invent details."
 )
+
+
+class ReceiptReaderError(Exception):
+    """Safe explanation of a provider failure for a signed-in user."""
+
+
+def provider_error(error):
+    try:
+        with error:
+            payload = json.load(error)
+        code = payload.get("error", {}).get("code")
+    except (AttributeError, OSError, ValueError):
+        code = None
+    messages = {
+        "insufficient_quota": "The OpenAI project has no available API quota. Check its billing and usage limits.",
+        "credit_balance_exhausted": "The OpenAI project has used its API credit balance.",
+        "organization_spend_limit_exceeded": "The OpenAI organization reached its API spending limit.",
+        "project_spend_limit_exceeded": "The OpenAI project reached its API spending limit.",
+        "api_key_spend_limit_exceeded": "The OpenAI key reached its API spending limit.",
+        "organization_usage_limit_exceeded": "The OpenAI organization reached its API usage limit.",
+        "model_not_found": "The OpenAI project cannot access the configured receipt model.",
+        "invalid_json_schema": "OpenAI rejected the receipt reader's output format.",
+        "content_policy_violation": "OpenAI could not process this document.",
+    }
+    if isinstance(code, str) and code in messages:
+        return messages[code]
+    if error.code == 401:
+        return "OpenAI rejected the API key or project authentication."
+    if error.code == 403:
+        return "OpenAI denied access to receipt analysis for this project."
+    if error.code == 429:
+        return "The OpenAI receipt reader is rate limited. Try again shortly."
+    if error.code == 400:
+        return "OpenAI rejected the receipt analysis request."
+    return "The OpenAI receipt reader could not complete the request."
 
 
 def extract_receipt(files, payment=False):
@@ -73,21 +109,24 @@ def extract_receipt(files, payment=False):
     request = Request(
         "https://api.openai.com/v1/responses",
         headers={
-            "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
+            "Authorization": f"Bearer {os.environ['OPENAI_API_KEY'].strip()}",
             "Content-Type": "application/json",
         },
         data=json.dumps({
-            "model": os.environ.get("BILLROOM_RECEIPT_MODEL", "gpt-6.1-terra"),
+            "model": os.environ.get("BILLROOM_RECEIPT_MODEL", "").strip() or "gpt-6.1-terra",
             "store": False,
             "input": [{"role": "user", "content": content}],
             "max_output_tokens": 5000,
             "text": {"format": {"type": "json_schema", "name": "receipt", "strict": True, "schema": schema}},
         }).encode(),
     )
-    with urlopen(request, timeout=70) as response:
-        result = json.load(response)
+    try:
+        with urlopen(request, timeout=70) as response:
+            result = json.load(response)
+    except HTTPError as error:
+        raise ReceiptReaderError(provider_error(error)) from None
     if result.get("status") != "completed":
-        raise ValueError("Incomplete receipt result")
+        raise ReceiptReaderError("OpenAI returned an incomplete receipt analysis.")
     for item in result.get("output", []):
         for part in item.get("content", []):
             if part.get("type") == "output_text":

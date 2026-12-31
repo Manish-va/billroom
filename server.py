@@ -22,7 +22,7 @@ import time
 from urllib.parse import quote, urlsplit
 from urllib.error import URLError
 
-from receipt_reader import extract_receipt
+from receipt_reader import ReceiptReaderError, extract_receipt
 from cloud_storage import ObjectStorage, PostgresDatabase
 
 
@@ -562,6 +562,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
                         raise Problem(400, "Scanning supports PDF, JPEG, PNG, WebP, and GIF files.")
                 try:
                     result = extract_receipt(files, payment=body.get("payment") is True)
+                except ReceiptReaderError as error:
+                    raise Problem(502, str(error)) from None
                 except (URLError, TimeoutError, ValueError):
                     raise Problem(502, "The receipt reader could not complete the scan. You can still enter details manually.")
                 return self.json_response(200, result)
