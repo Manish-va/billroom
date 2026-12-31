@@ -320,7 +320,9 @@ class BillroomHandler(BaseHTTPRequestHandler):
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM transfers WHERE expires <= ?", (int(time.time()),))
-            count = db.execute("SELECT COUNT(*) FROM transfers WHERE session = ?", (owner,)).fetchone()[0]
+            count = db.execute(
+                "SELECT COUNT(*) AS active_count FROM transfers WHERE session = ?", (owner,)
+            ).fetchone()["active_count"]
             if count >= 10:
                 raise Problem(429, "Too many active upload links. Close an existing transfer or wait for it to expire.")
             db.execute("INSERT INTO transfers (token, session, kind, expires) VALUES (?, ?, ?, ?)",
