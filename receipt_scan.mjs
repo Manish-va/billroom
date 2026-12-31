@@ -4,11 +4,13 @@ const MAX_PIXELS = 4_000_000;
 const datePattern = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})|\d{1,2}[- ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[- ](?:\d{4}|\d{2}))\b/i;
 const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const heading = /\b(?:tax invoice|retail invoice|sales invoice|purchase receipt|cash receipt|cash memo|bill of supply|sale bill|sales bill|invoice|receipt)\b/i;
-const tableHeading = /\b(?:qty|quantity)\b.*\b(?:amount|rate|price|total)\b|\b(?:item|description|particulars|product)\b.*\b(?:qty|quantity|amount|rate|price)\b/i;
+const tableHeading = /\b(?:qty|quantity)\b.*\b(?:amount|rate|price|total)\b|\b(?:items?|description|particulars|products?|services?)\b.*\b(?:qty|quantity|amount|rate|price|charges)\b/i;
 const nonPurchase = /\b(?:pro\s*forma invoice|purchase order|quotation|delivery challan|delivery note|packing list|bank statement|salary slip|payslip|card transaction slip|payment successful|transfer successful|payment receipt)\b/i;
-const summaryLine = /^(?:\W*)(?:sub\s*[- ]?total|grand\s+total|net\s+(?:amount|payable|total)|total\b|amount\s+(?:due|paid|payable)|balance\b|round(?:ing|[- ]?off)|discount\b|gst\b|cgst\b|sgst\b|igst\b|tax\b|cash\b|change\b|payment\b|tender\b|card\b|credit\b|debit\b|upi\b|thank\b|page\b|coupon\b|delivery charge|shipping\b|packing charge)/i;
+const summaryLine = /^(?:\W*)(?:sub\s*[- ]?total|grand\s+total|net\s+(?:amount|payable|total)|total\b|amount\s+(?:due|paid|payable)|balance\b|round(?:ing|[- ]?off)|discount\b|gst\b|cgst\b|sgst\b|igst\b|tax\b|cash\b|change\b|payment\b|tender\b|card\b|credit\b|debit\b|upi\b|thank\b|page\b|coupon\b|delivery (?:charge|fee)|shipping\b|packing charge|platform fee|handling (?:charge|fee)|service fee|(?:base|ride|trip) fare|transport(?:ation)? charge|freight charge)/i;
 const detailsLine = /\b(?:invoice|receipt|cash memo|bill of supply|gstin|pin code|phone|mobile|tel|address|email|www\.|date|cashier|terminal|customer|hsn|gst|tax)\b/i;
 const amountToken = /(?:₹\s*|\b(?:INR|Rs)\.?\s*)?(-?\d[\d,]*(?:\.\d{1,2})?)\s*$/i;
+const unitPattern = 'pcs?|pieces?|ea|nos?|packs?|box(?:es)?|bags?|kg|gm?|g|lit(?:re|er)s?|ml|ltr|l|sets?|units?';
+const numeric = '[\\d,]+(?:\\.\\d+)?';
 
 function number(value) {
   const text = String(value).trim().replace(/,/g, '');
@@ -37,13 +39,13 @@ function endingAmount(line) {
 
 function receiptTotal(lines) {
   const labels = [
-    /\b(?:grand total|net payable|net total|total payable|total due|amount payable|amount due|invoice total|bill total)\b/i,
-    /^\s*(?:total(?: amount)?|net amount)\b/i,
+    /\b(?:grand total|net payable|net total|total payable|total due|amount payable|amount due|invoice total|bill total|final fare)\b/i,
+    /^\s*(?:total(?: amount| paid| fare| charges)?|net amount|amount (?:paid|charged)|fare paid|you paid)\b/i,
   ];
   for (const label of labels) {
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const line = lines[index];
-      if (!label.test(line) || /\b(?:sub\s*total|cgst|sgst|igst|tax(?:es)?|discount|quantity|qty|savings)\b/i.test(line)) continue;
+      if (!label.test(line) || /\b(?:sub[\s-]*total|total\s+(?:cgst|sgst|igst|tax(?:es)?|discount|quantity|qty|items|units|products|savings))\b/i.test(line)) continue;
       const amount = endingAmount(line);
       if (amount) return amount;
       if (/^\s*(?:₹|INR|Rs\.?)?\s*[\d,.]+\s*$/i.test(lines[index + 1] || '')) {
@@ -54,28 +56,83 @@ function receiptTotal(lines) {
   return '';
 }
 
+function billReference(lines, documentLabels) {
+  const labels = documentLabels.join('|');
+  const tagged = new RegExp(String.raw`\b(?:${labels})\s*(?:no\.?|number|#|id|ref(?:erence)?\.?)\s*[:#-]?\s*([a-z0-9][a-z0-9/.-]{0,60})`, 'i');
+  const marked = new RegExp(String.raw`\b(?:${labels})\s*:\s*([a-z0-9][a-z0-9/.-]{0,60})`, 'i');
+  return lines.map((line) => (line.match(tagged) || line.match(marked))?.[1] || '')
+    .find((value) => /\d/.test(value)) || '';
+}
+
+function serviceDetails(lines, total, bookingReference) {
+  const text = lines.join('\n');
+  const ride = /\b(?:ride|trip|taxi|auto rickshaw|cab fare|rapido)\b/i.test(text);
+  const delivery = /\b(?:courier|logistics|consignment|shipment|delivery (?:service|invoice)|moving service|porter|waybill|awb)\b/i.test(text);
+  if (!total || (!ride && !delivery)) return null;
+  const hasServiceCharge = lines.some((line) => /\b(?:ride fare|trip fare|base fare|fare breakdown|delivery fee|delivery charge|transport(?:ation)? charge|freight charge|service description)\b/i.test(line));
+  if (!hasServiceCharge && !(bookingReference && /\b(?:ride receipt|trip receipt|service invoice|delivery invoice)\b/i.test(text))) return null;
+  if (!bookingReference && !heading.test(text)) return null;
+  const description = lines.find((line) => /^(?:service description|service type|ride type|vehicle type)\s*:/i.test(line))
+    ?.replace(/^[^:]+:\s*/, '').trim();
+  return { name: description || (ride ? 'Ride service' : 'Delivery service'), quantity: bookingReference ? '1' : '', unit: '', price: '' };
+}
+
+function tableColumns(line) {
+  const cells = line.split(/(?:\t+| {2,})/).map((cell) => cell.trim());
+  const name = cells.findIndex((cell) => /^(?:items?(?: name| description)?|description|particulars|products?(?: name)?|services?(?: description)?)$/i.test(cell));
+  const quantity = cells.findIndex((cell) => /^(?:qty\.?|quantity)(?:\s*\([^)]+\))?$/i.test(cell));
+  const price = cells.findIndex((cell) => /^(?:(?:unit\s+)?(?:price|rate)|price\s+each)(?:\s*\([^)]+\))?$/i.test(cell));
+  return cells.length > 1 && name >= 0 && (quantity >= 0 || price >= 0) ? { length: cells.length, name, quantity, price } : null;
+}
+
+function alignedItem(line, columns) {
+  if (!columns) return null;
+  const cells = line.split(/(?:\t+| {2,})/).map((cell) => cell.trim());
+  if (cells.length !== columns.length) return null;
+  const quantityCell = cells[columns.quantity] || '';
+  const quantityMatch = quantityCell.match(new RegExp(String.raw`^(${numeric})(?:\s*(${unitPattern}))?$`, 'i'));
+  const priceCell = cells[columns.price] || '';
+  const price = /^(?:₹\s*|(?:Rs\.?|INR)\s*)?[\d,.]+$/i.test(priceCell) ? endingAmount(priceCell) : '';
+  if (!quantityMatch && !price) return null;
+  return { name: cells[columns.name], quantity: number(quantityMatch?.[1] || ''), unit: quantityMatch?.[2] || '', price };
+}
+
 function receiptItems(lines) {
   const header = lines.findIndex((line) => tableHeading.test(line));
   const start = header >= 0 ? header + 1 : Math.max(0, lines.findIndex((line) => datePattern.test(line)) + 1);
   const rows = [];
-  const unitPattern = 'pcs?|pieces?|ea|nos?|packs?|box(?:es)?|bags?|kg|gm?|g|lit(?:re|er)s?|ml|ltr|l|sets?|units?';
-  const numeric = '[\\d,]+(?:\\.\\d+)?';
   const withColumns = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s+(?:₹\s*)?(${numeric})\s+(?:₹\s*)?(${numeric})$`, 'i');
   const explicitQuantity = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s*[@x×]\s*(?:₹\s*)?(${numeric})(?:\s+(?:₹\s*)?(${numeric}))?$`, 'i');
   const quantityAndTotal = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s+(?:₹\s*)?(${numeric})$`, 'i');
-  const headerHasQuantity = header >= 0 && /\b(?:qty|quantity)\b/i.test(lines[header]);
-  const headerHasPrice = header >= 0 && /\b(?:rate|unit price|price each)\b/i.test(lines[header]);
-  for (const line of lines.slice(start)) {
-    if (summaryLine.test(line)) {
-      if (rows.length && /^(?:\W*)(?:sub\s*[- ]?total|grand\s+total|net\s+(?:amount|payable|total)|total\b)/i.test(line)) break;
+  const nextLineQuantity = new RegExp(String.raw`^(?:qty\.?|quantity)\s*[:x×]?\s*(${numeric})(?:\s*(${unitPattern})\b)?(?:\s|$)`, 'i');
+  let activeHeader = header >= 0 ? lines[header] : '';
+  let columnLayout = tableColumns(activeHeader);
+  let afterTotal = false;
+  const hasBillHeading = heading.test(lines.slice(0, 8).join(' '));
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (tableHeading.test(line)) {
+      activeHeader = line;
+      columnLayout = tableColumns(line);
+      afterTotal = false;
       continue;
     }
-    if (detailsLine.test(line) || tableHeading.test(line) || datePattern.test(line)) continue;
+    if (summaryLine.test(line)) {
+      if (rows.length && /^(?:\W*)(?:grand\s+total|net\s+(?:amount|payable|total)|total\b)/i.test(line)) afterTotal = true;
+      continue;
+    }
+    if (afterTotal || detailsLine.test(line) || datePattern.test(line)) continue;
+    const headerHasQuantity = /\b(?:qty|quantity)\b/i.test(activeHeader);
+    const headerHasPrice = /\b(?:rate|unit price|price each)\b/i.test(activeHeader);
     const explicit = line.match(explicitQuantity);
     const columns = line.match(withColumns);
     const shortColumns = headerHasQuantity && line.match(quantityAndTotal);
+    const splitQuantity = lines[index + 1]?.match(nextLineQuantity);
+    const aligned = alignedItem(line, columnLayout);
     let item;
-    if (explicit) {
+    if (aligned) {
+      item = aligned;
+    } else if (explicit) {
       item = { name: explicit[1], quantity: number(explicit[2]), unit: explicit[3] || '', price: number(explicit[4]) };
     } else if (columns && (headerHasQuantity || columns[3])) {
       const quantity = number(columns[2]);
@@ -85,7 +142,10 @@ function receiptItems(lines) {
       item = { name: columns[1], quantity, unit: columns[3] || '', price };
     } else if (shortColumns && !headerHasPrice) {
       item = { name: shortColumns[1], quantity: number(shortColumns[2]), unit: shortColumns[3] || '', price: '' };
-    } else if (header >= 0 && endingAmount(line) && /(?:\d\.\d{2}|₹\s*\d|\bRs\.?\s*\d)\s*$/i.test(line)) {
+    } else if (splitQuantity && !nextLineQuantity.test(line) && /[a-z]{2}/i.test(line)) {
+      item = { name: line, quantity: number(splitQuantity[1]), unit: splitQuantity[2] || '', price: '' };
+      index += 1;
+    } else if ((activeHeader || hasBillHeading) && endingAmount(line) && /(?:\d\.\d{2}|₹\s*\d|\bRs\.?\s*\d)\s*$/i.test(line)) {
       item = { name: line.replace(amountToken, ''), quantity: '', unit: '', price: '' };
     }
     if (!item) continue;
@@ -103,25 +163,31 @@ export function parseReceiptText(text) {
   const unreadable = { classification: 'unreadable', warnings: [] };
   const unrelated = { classification: 'not_receipt', warnings: [] };
   if ((content.match(/[a-z0-9]/gi) || []).length < 20) return unreadable;
-  const candidateDate = lines.find((line) => /\b(?:invoice|purchase|bill)?\s*date\b/i.test(line) && datePattern.test(line)) ||
+  const candidateDate = lines.find((line) => /\b(?:invoice|purchase|bill|order|ride|trip|booking|delivery)\s+date\b/i.test(line) && datePattern.test(line)) ||
+    lines.find((line) => /^\s*date\b/i.test(line) && datePattern.test(line)) ||
     lines.find((line) => datePattern.test(line));
   const date = isoDate(candidateDate?.match(datePattern)?.[0]);
   const printedTotal = receiptTotal(lines);
-  const reference = (content.match(/\b(?:invoice|receipt|bill)\s*(?:no\.?|number|#|id)\s*[:#]?\s*([a-z0-9][a-z0-9/-]{0,60})\b/i)?.[1] || '');
+  const bookingReference = billReference(lines, ['order', 'ride', 'trip', 'booking', 'delivery', 'shipment', 'consignment', 'tracking', 'waybill', 'awb']);
+  const reference = billReference(lines, ['invoice', 'receipt', 'bill']) || bookingReference;
   const items = receiptItems(lines);
+  const service = serviceDetails(lines, printedTotal, bookingReference);
+  if (!items.length && service) items.push(service);
   const hasHeading = heading.test(content);
   const hasTable = lines.some((line) => tableHeading.test(line));
   const printedTax = /\b(?:GSTIN|CGST|SGST|IGST|VAT)\b/i.test(content);
   const billSignals = [date, reference, printedTotal, hasTable, printedTax, items.length].filter(Boolean).length;
-  if (nonPurchase.test(lines.slice(0, 8).join(' ')) && !(hasTable && items.length && printedTotal && /\b(?:tax invoice|sales invoice)\b/i.test(content))) return unrelated;
+  if (nonPurchase.test(lines.slice(0, 8).join(' ')) &&
+      !((hasTable || service) && items.length && printedTotal && /\b(?:tax invoice|sales invoice|ride receipt|trip receipt|delivery invoice)\b/i.test(content))) return unrelated;
   if (!((hasHeading && billSignals >= 2) || (printedTotal && date && (items.length || (hasTable && printedTax))))) {
     return hasHeading && billSignals ? unreadable : unrelated;
   }
-  const seller = lines.find((line) => /^(?:sold|issued|billed)\s+by\s*:/i.test(line));
+  const seller = lines.find((line) => /^(?:(?:sold|issued|billed|provided)\s+by|merchant|service provider)\s*:/i.test(line));
   const shop = seller?.replace(/^[^:]+:\s*/, '') || lines.slice(0, 7).find(
     (line) => !heading.test(line) && !detailsLine.test(line) && !summaryLine.test(line) &&
       !datePattern.test(line) && !/^\d|@|https?:|[|]{2}/i.test(line) &&
-      line.length <= 100 && /[a-z]{3}/i.test(line) && !tableHeading.test(line),
+      line.length <= 100 && /[a-z]{3}/i.test(line) && !tableHeading.test(line) &&
+      !/^(?:order|ride|trip|booking|delivery|shipment|tracking|consignment)\s*(?:id|no\.?|number|#|ref)/i.test(line),
   ) || '';
   const foreignCurrency = /(?:\b(?:USD|EUR|GBP|AED|CAD|AUD)\s*\d|\btotal[^\n]*(?:[$€£]|\b(?:USD|EUR|GBP|AED|CAD|AUD)\b))/i.test(content);
   const warnings = [];
@@ -129,8 +195,8 @@ export function parseReceiptText(text) {
     warnings.push('The bill appears to use a currency other than INR. Amounts are blank.');
     items.forEach((item) => { item.price = ''; });
   }
-  if (!items.length) warnings.push('No product rows could be read confidently. Add the products before saving.');
-  else if (items.some((item) => !item.quantity)) warnings.push('Some quantities were unclear. Check the product rows.');
+  if (!items.length) warnings.push('No items or services could be read confidently. Add them before saving.');
+  else if (items.some((item) => !item.quantity)) warnings.push('Some quantities were unclear. Check the item rows.');
   return { classification: 'receipt', shop, date, reference, total: foreignCurrency ? '' : printedTotal, items, warnings };
 }
 
@@ -156,6 +222,7 @@ function imageCanvas(width, height) {
 function pdfLines(items) {
   let line = '';
   let lastY;
+  let lastEnd;
   const lines = [];
   for (const item of items) {
     if (!item.str?.trim()) continue;
@@ -164,12 +231,12 @@ function pdfLines(items) {
       lines.push(line);
       line = '';
     }
-    line += (line ? ' ' : '') + item.str.trim();
+    const x = item.transform[4];
+    const gap = x - lastEnd;
+    const separator = gap > Math.max(6, Math.abs(item.transform[0]) * 0.6) ? '\t' : ' ';
+    line += (line ? separator : '') + item.str.trim();
+    lastEnd = x + item.width;
     lastY = y;
-    if (item.hasEOL) {
-      lines.push(line);
-      line = '';
-    }
   }
   if (line) lines.push(line);
   return lines.join('\n');

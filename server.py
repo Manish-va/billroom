@@ -647,6 +647,15 @@ def main():
         except Exception:
             args.error("Could not initialize PostgreSQL or the private storage bucket. Check the connection settings.")
     else:
+        try:
+            from dotenv import dotenv_values
+        except ImportError:
+            pass
+        else:
+            local_settings = dotenv_values(ROOT / ".env")
+            for key in ("OPENAI_API_KEY", "BILLROOM_RECEIPT_MODEL"):
+                if local_settings.get(key):
+                    os.environ.setdefault(key, local_settings[key])
         options.data_dir.mkdir(parents=True, exist_ok=True)
         db_path = options.data_dir / "billroom.sqlite3"
         with closing(database(db_path)) as db:

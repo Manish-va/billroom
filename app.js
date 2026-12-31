@@ -315,9 +315,9 @@ function fileField(label, path, files, accept = 'image/*,application/pdf') {
 
 function itemFields(item, index) {
   return `<div class="repeat-row" data-item="${index}">
-    <div class="repeat-heading"><span>Product ${index + 1}</span>${editor.items.length > 1 ? cross(`Remove product ${index + 1}`, `remove-item:${index}`) : ''}</div>
+    <div class="repeat-heading"><span>Item ${index + 1}</span>${editor.items.length > 1 ? cross(`Remove item ${index + 1}`, `remove-item:${index}`) : ''}</div>
     <div class="field-grid">
-      ${field('Product name', 'name', item.name, 'required list="product-names"')}
+      ${field('Product or service name', 'name', item.name, 'required list="product-names"')}
       ${field('Quantity', 'quantity', item.quantity, 'type="number" min="0.001" step="any" required')}
       ${field('Unit', 'unit', item.unit, 'placeholder="e.g. pieces, boxes"')}
       ${field('Unit price (₹)', 'price', item.price, 'type="number" min="0" step="0.01"')}
@@ -350,15 +350,15 @@ function showEditor() {
   const formTop = dialog.scrollTop;
   const existing = state.purchases.some((purchase) => purchase.id === editor.id);
   const names = new Set(state.purchases.flatMap((purchase) => purchase.items.map((item) => item.name)));
-  showDialog(editorTitle(), 'Products, bill attachments, and payments belong to the same purchase.', `
+  showDialog(editorTitle(), 'Items, bills, and payments belong to the same purchase.', `
     <form id="purchase-form">
       <div class="dialog-body">
         ${editor.scan ? `<div class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</div>` : ''}
         <div class="notice" id="duplicate-message" hidden></div>
         <fieldset class="form-section"><legend>Purchase details</legend><div class="field-grid" id="purchase-fields">
-          ${field('Shop name', 'shop', editor.shop, 'placeholder="e.g. Croma"')}
+          ${field('Shop or provider', 'shop', editor.shop, 'placeholder="e.g. Croma"')}
           ${field('Purchase date', 'date', editor.date, 'type="date" required')}
-          ${field('Bill number', 'reference', editor.reference)}
+          ${field('Bill or booking reference', 'reference', editor.reference)}
           ${field('Bill total (₹)', 'total', editor.total, 'type="number" min="0" step="0.01"')}
           <label class="field full">Notes<textarea name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></label>
           <div class="field full">
@@ -367,9 +367,9 @@ function showEditor() {
             ${serverMode && editor.bills?.length && !editor.billPending ? `<div>${button('Read attached bill', 'read-attached', 'scan')}</div>` : ''}
           </div>
         </div></fieldset>
-        <fieldset class="form-section"><legend>Products</legend>
+        <fieldset class="form-section"><legend>Products and services</legend>
           <datalist id="product-names">${[...names].map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
-          ${editor.items.map(itemFields).join('')}${button('Add product', 'add-item', 'plus')}
+          ${editor.items.map(itemFields).join('')}${button('Add item', 'add-item', 'plus')}
         </fieldset>
         <fieldset class="form-section" id="payment-editor"><legend>Payments</legend>
           ${editor.payments.map(paymentFields).join('')}${button('Add payment', 'add-payment', 'plus')}
@@ -583,7 +583,7 @@ function applyBillSuggestions(draft, result) {
     }));
   }
   const warnings = Array.isArray(result.warnings) ? result.warnings.filter((warning) => typeof warning === 'string') : [];
-  if (!untouched && suggestions.length) warnings.push('The product rows you already entered were kept.');
+  if (!untouched && suggestions.length) warnings.push('The item rows you already entered were kept.');
   return ['Bill recognized. Review the suggested details before saving.', ...warnings].join(' ');
 }
 
