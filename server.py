@@ -1,0 +1,690 @@
+import argparse
+import base64
+import binascii
+from contextlib import closing
+from datetime import date
+from decimal import Decimal, InvalidOperation
+import hashlib
+import hmac
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import sys
+from threading import BoundedSemaphore, Thread
+import time
+from urllib.parse import quote, urlsplit
+from urllib.error import URLError
+
+from receipt_reader import extract_receipt
+from cloud_storage import ObjectStorage, PostgresDatabase
+
+
+ROOT = Path(__file__).resolve().parent
+for dependency_folder in ("deps", "cloud-deps"):
+    local_dependencies = ROOT / ".billroom" / dependency_folder
+    if local_dependencies.is_dir():
+        sys.path.insert(0, str(local_dependencies))
+STATIC = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
+          "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript"),
+          "/receive.js": ("receive.js", "text/javascript")}
+COOKIE = "billroom_session"
+SESSION_SECONDS = 7 * 24 * 3600
+FILE_LIMIT = 8 * 1024 * 1024
+BODY_LIMIT = 40 * 1024 * 1024
+TRANSFER_SECONDS = 10 * 60
+TRANSFER_COUNTS = 5
+TRANSFER_BYTES = 24 * 1024 * 1024
+TRANSFER_LABELS = {"bill": "Bill images or PDFs", "product": "Product photos",
+                   "payment": "Payment receipt images or PDFs"}
+AUTH_SLOTS = BoundedSemaphore(3)
+FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif",
+              "image/avif", "image/heic", "image/heif", "image/bmp", "image/tiff"}
+SAFE_ID = re.compile(r"[-a-zA-Z0-9_]{1,80}\Z")
+
+SCHEMA = """
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    salt TEXT NOT NULL, password TEXT NOT NULL, owner INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+    token TEXT PRIMARY KEY, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS records (
+    id TEXT PRIMARY KEY, draft INTEGER NOT NULL, body TEXT NOT NULL,
+    author INTEGER NOT NULL REFERENCES users(id), editor INTEGER REFERENCES users(id),
+    revision INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY, record_id TEXT NOT NULL REFERENCES records(id),
+    name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachment_record ON attachments(record_id);
+CREATE TABLE IF NOT EXISTS transfers (
+    token TEXT PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL,
+    expires INTEGER NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS transfer_files (
+    id INTEGER PRIMARY KEY, token TEXT NOT NULL REFERENCES transfers(token) ON DELETE CASCADE,
+    name TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS transfer_file_token ON transfer_files(token);
+CREATE TABLE IF NOT EXISTS storage_cleanup (
+    id TEXT PRIMARY KEY
+);
+"""
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        self.message = message
+
+
+def database(path):
+    if isinstance(path, str):
+        return PostgresDatabase(path)
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def password_hash(password, salt):
+    if not AUTH_SLOTS.acquire(blocking=False):
+        raise Problem(429, "Sign-in is busy. Try again in a moment.")
+    try:
+        return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=32768, r=8, p=1,
+                              maxmem=64 * 1024 * 1024).hex()
+    finally:
+        AUTH_SLOTS.release()
+
+
+def text(value, limit=160):
+    if not isinstance(value, str) or len(value) > limit:
+        raise Problem(400, "A text field contains an invalid value or is too long.")
+    return value.strip()
+
+
+def entries(value, limit):
+    if not isinstance(value, list) or len(value) > limit or any(not isinstance(item, dict) for item in value):
+        raise Problem(400, "A list contains invalid entries or exceeds its limit.")
+    return value
+
+
+def decimal(value, minimum="0", required=False):
+    value = text(value, 32)
+    if not value and not required:
+        return ""
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        number = Decimal("NaN")
+    if not number.is_finite() or not Decimal(minimum) <= number <= Decimal("999999999"):
+        raise Problem(400, "Check the quantity and amount fields.")
+    if Decimal(minimum) != Decimal("0.001") and number != number.quantize(Decimal("0.01")):
+        raise Problem(400, "Amounts can have up to two decimal places.")
+    return value
+
+
+def date_value(value, required=False):
+    value = text(value, 10)
+    if value or required:
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except ValueError:
+            raise Problem(400, "Enter a valid date.")
+    return value
+
+
+def decode_file(file):
+    name = text(file.get("name", ""), 255)
+    mime = text(file.get("type", ""), 40)
+    data = file.get("data")
+    if not name or mime not in FILE_TYPES or not isinstance(data, str):
+        raise Problem(400, "Choose a PDF or supported image file.")
+    try:
+        blob = base64.b64decode(data, validate=True)
+    except (ValueError, binascii.Error):
+        raise Problem(400, "An attachment could not be read.")
+    if not blob or len(blob) > FILE_LIMIT:
+        raise Problem(413, "Each attachment must be between 1 byte and 8 MB.")
+    if mime == "application/pdf" and not blob.startswith(b"%PDF-"):
+        raise Problem(400, "The selected PDF has an invalid file header.")
+    return name, mime, blob
+
+
+def record_json(row):
+    body = json.loads(row["body"])
+    body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"], editedBy=row["editor_name"])
+    return body
+
+
+class BillroomHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(20)
+
+    def respond(self, status, content, mime, headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def json_response(self, status, data, headers=()):
+        self.respond(status, json.dumps(data).encode(), "application/json; charset=utf-8", headers)
+
+    def read_json(self):
+        if self.headers.get("X-Billroom-Request") != "1" or self.headers.get_content_type() != "application/json":
+            raise Problem(415, "Expected a Billroom JSON request.")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise Problem(400, "Invalid request length.")
+        if not 0 < size <= BODY_LIMIT:
+            raise Problem(413, "Choose fewer or smaller attachments.")
+        try:
+            body = json.loads(self.rfile.read(size))
+        except (ValueError, UnicodeError):
+            raise Problem(400, "Invalid JSON request.")
+        if not isinstance(body, dict):
+            raise Problem(400, "The request must contain a JSON object.")
+        return body
+
+    def token(self):
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        return cookie[COOKIE].value if COOKIE in cookie else ""
+
+    def session_cookie(self, token="", age=0):
+        secure = "; Secure" if self.server.secure_cookie else ""
+        return ("Set-Cookie", f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}")
+
+    def current_user(self, db):
+        return db.execute("""
+            SELECT users.* FROM users JOIN sessions ON sessions.user_id = users.id
+            WHERE sessions.token = ? AND sessions.expires > ?
+        """, (digest(self.token()), int(time.time()))).fetchone()
+
+    def create_session(self, db, user_id):
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        db.execute("DELETE FROM sessions WHERE expires <= ? OR token = ?", (now, digest(self.token())))
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (digest(token), user_id, now + SESSION_SECONDS))
+        return self.session_cookie(token, SESSION_SECONDS)
+
+    def register(self, db, body):
+        name = text(body.get("name", ""), 80)
+        email = text(body.get("email", ""), 160).lower()
+        password = body.get("password", "")
+        invite = text(body.get("invite", ""), 100)
+        if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise Problem(400, "Enter your name and a valid email.")
+        if not isinstance(password, str) or not 12 <= len(password) <= 160:
+            raise Problem(400, "Use a password between 12 and 160 characters.")
+        now = int(time.time())
+        salt = secrets.token_hex(16)
+        hashed = password_hash(password, salt)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            first = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            if first and self.server.setup_token:
+                setup_token = text(body.get("setupToken", ""), 160)
+                if not hmac.compare_digest(setup_token.encode(), self.server.setup_token.encode()):
+                    raise Problem(403, "Enter the workspace setup code from the deployment settings.")
+            if not first:
+                removed = db.execute("DELETE FROM invites WHERE token = ? AND expires > ?", (digest(invite), now))
+                if removed.rowcount != 1:
+                    raise Problem(403, "A valid workspace invite is required.")
+            new_user = db.execute("""
+                INSERT INTO users (name, email, salt, password, owner) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (email) DO NOTHING RETURNING id
+            """, (name, email, salt, hashed, int(first))).fetchone()
+            if not new_user:
+                raise Problem(409, "That email already has an account.")
+            cookie = self.create_session(db, new_user["id"])
+        self.json_response(201, {"ok": True}, (cookie,))
+
+    def login(self, db, body):
+        email = text(body.get("email", ""), 160).lower()
+        password = body.get("password", "")
+        if not isinstance(password, str) or len(password) > 160:
+            raise Problem(400, "Enter your email and password.")
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        hashed = password_hash(password, user["salt"] if user else "0" * 32)
+        if not user or not hmac.compare_digest(hashed, user["password"]):
+            raise Problem(401, "Email or password is incorrect.")
+        with db:
+            cookie = self.create_session(db, user["id"])
+        self.json_response(200, {"ok": True}, (cookie,))
+
+    def state(self, db, user):
+        if user is None:
+            first = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            self.json_response(200, {"user": None, "first": first,
+                                     "setupRequired": bool(first and self.server.setup_token)})
+            return
+        records = db.execute("""
+            SELECT records.*, author.name author_name, editor.name editor_name FROM records
+            JOIN users author ON author.id = records.author
+            LEFT JOIN users editor ON editor.id = records.editor
+            ORDER BY updated DESC, records.id DESC
+        """).fetchall()
+        self.json_response(200, {
+            "user": {"name": user["name"], "email": user["email"], "owner": bool(user["owner"])},
+            "purchases": [record_json(row) for row in records if not row["draft"]],
+            "drafts": [record_json(row) for row in records if row["draft"]],
+            "scanner": bool(os.environ.get("OPENAI_API_KEY")),
+        })
+
+    def create_transfer(self, db, body):
+        kind = text(body.get("kind", ""), 16)
+        if kind not in TRANSFER_LABELS:
+            raise Problem(400, "Choose an attachment type.")
+        origin = self.server.transfer_origin
+        if not origin:
+            raise Problem(503, "Phone uploads need a shared Billroom address. See the setup guide for local Wi-Fi or HTTPS.")
+        try:
+            import qrcode
+            from qrcode.image.svg import SvgPathFillImage
+        except ImportError:
+            raise Problem(503, "Install the QR dependency from requirements.txt and restart Billroom.")
+        token = secrets.token_urlsafe(24)
+        url = f"{origin}/receive/{token}"
+        expires = int(time.time()) + TRANSFER_SECONDS
+        qr = qrcode.make(url, image_factory=SvgPathFillImage)
+        image = io.BytesIO()
+        qr.save(image)
+        owner = digest(self.token())
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM transfers WHERE expires <= ?", (int(time.time()),))
+            count = db.execute("SELECT COUNT(*) FROM transfers WHERE session = ?", (owner,)).fetchone()[0]
+            if count >= 10:
+                raise Problem(429, "Too many active upload links. Close an existing transfer or wait for it to expire.")
+            db.execute("INSERT INTO transfers (token, session, kind, expires) VALUES (?, ?, ?, ?)",
+                       (digest(token), owner, kind, expires))
+        self.json_response(201, {"token": token, "url": url, "expires": expires,
+                                 "qr": base64.b64encode(image.getvalue()).decode()})
+
+    def find_transfer(self, db, token, owned=False):
+        row = db.execute("SELECT * FROM transfers WHERE token = ? AND expires > ?",
+                         (digest(token), int(time.time()))).fetchone()
+        if not row or (owned and row["session"] != digest(self.token())):
+            raise Problem(404, "This upload link has expired or was cancelled.")
+        return row
+
+    def transfer_guest(self, db, path, method, body):
+        token = path.removeprefix("/api/receive/")
+        row = self.find_transfer(db, token)
+        if row["uploaded"]:
+            raise Problem(409, "This link has already received its files.")
+        if method == "GET":
+            return self.json_response(200, {"label": TRANSFER_LABELS[row["kind"]],
+                                            "imagesOnly": row["kind"] == "product"})
+        files = entries(body.get("files"), TRANSFER_COUNTS)
+        if not files:
+            raise Problem(400, "Choose at least one image or PDF.")
+        blobs = [decode_file(file) for file in files]
+        if sum(len(blob) for _, _, blob in blobs) > TRANSFER_BYTES:
+            raise Problem(413, "A batch can contain up to 24 MB of files.")
+        if row["kind"] == "product" and any(not mime.startswith("image/") for _, mime, _ in blobs):
+            raise Problem(400, "This link accepts product photos only.")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self.find_transfer(db, token)
+            if row["uploaded"]:
+                raise Problem(409, "This link has already received its files.")
+            db.executemany("INSERT INTO transfer_files (token, name, mime, data) VALUES (?, ?, ?, ?)",
+                           [(row["token"], name, mime, blob) for name, mime, blob in blobs])
+            db.execute("UPDATE transfers SET uploaded = 1 WHERE token = ?", (row["token"],))
+        return self.json_response(201, {"received": len(blobs)})
+
+    def transfer_owner(self, db, token, method):
+        row = self.find_transfer(db, token, owned=True)
+        if method == "POST":
+            with db:
+                db.execute("DELETE FROM transfers WHERE token = ?", (row["token"],))
+            return self.json_response(200, {"ok": True})
+        files = []
+        if row["uploaded"]:
+            for file in db.execute("SELECT name, mime, data FROM transfer_files WHERE token = ? ORDER BY id", (row["token"],)):
+                files.append({"name": file["name"], "type": file["mime"],
+                              "data": base64.b64encode(file["data"]).decode()})
+        return self.json_response(200, {"files": files})
+
+    def save_record(self, db, user, payload):
+        record_id = text(payload.get("id", ""), 80)
+        if not SAFE_ID.fullmatch(record_id):
+            raise Problem(400, "Invalid purchase ID.")
+        draft = payload.get("draft") is True
+        record = payload.get("record")
+        if not isinstance(record, dict):
+            raise Problem(400, "Missing purchase details.")
+        items = entries(record.get("items"), 150)
+        if not items:
+            raise Problem(400, "Add at least one product.")
+        payments = entries(record.get("payments"), 100)
+        present_files = set()
+        incoming_files = []
+        storage = self.server.storage
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT * FROM records WHERE id = ?", (record_id,)).fetchone()
+            revision = existing["revision"] if existing else 0
+            if payload.get("revision") != revision or (existing and not existing["draft"] and draft):
+                raise Problem(409, "This purchase was updated elsewhere. Refresh before making changes.")
+            if not existing:
+                db.execute("INSERT INTO records VALUES (?, ?, '{}', ?, NULL, 0, ?)",
+                           (record_id, int(draft), user["id"], int(time.time())))
+
+            def attachments(files):
+                output = []
+                for file in entries(files, 20):
+                    file_id = file.get("id")
+                    if file_id:
+                        data = db.execute("SELECT id, name, mime FROM attachments WHERE id = ? AND record_id = ?",
+                                          (text(file_id, 80), record_id)).fetchone()
+                        if not data:
+                            raise Problem(400, "An attachment no longer belongs to this record.")
+                        name, mime = data["name"], data["mime"]
+                    else:
+                        name, mime, blob = decode_file(file)
+                        file_id = secrets.token_hex(20)
+                        db.execute("INSERT INTO attachments VALUES (?, ?, ?, ?, ?)",
+                                   (file_id, record_id, name, mime, b"" if storage else blob))
+                        if storage:
+                            incoming_files.append((file_id, mime, blob))
+                    present_files.add(file_id)
+                    output.append({"id": file_id, "name": name, "type": mime})
+                return output
+
+            clean = {
+                "shop": text(record.get("shop", "")),
+                "date": date_value(record.get("date", ""), required=not draft),
+                "reference": text(record.get("reference", "")),
+                "notes": text(record.get("notes", ""), 5000),
+                "total": decimal(record.get("total", "")),
+                "bills": attachments(record.get("bills", [])),
+                "items": [{
+                    "name": text(item.get("name", "")),
+                    "quantity": decimal(item.get("quantity", ""), "0.001", required=not draft),
+                    "unit": text(item.get("unit", "")),
+                    "price": decimal(item.get("price", "")),
+                    "photos": attachments(item.get("photos", [])),
+                } for item in items],
+                "payments": [{
+                    "amount": decimal(payment.get("amount", ""), "0.01"),
+                    "date": date_value(payment.get("date", "")),
+                    "method": text(payment.get("method", "")),
+                    "reference": text(payment.get("reference", "")),
+                    "receipts": attachments(payment.get("receipts", [])),
+                } for payment in payments],
+            }
+            if not draft and any(not item["name"] for item in clean["items"]):
+                raise Problem(400, "Each product needs a name.")
+            if draft and record.get("scan") in ("sample", "upload", "live"):
+                clean["scan"] = record["scan"]
+            old_files = db.execute("SELECT id FROM attachments WHERE record_id = ?", (record_id,)).fetchall()
+            removed = [(file["id"],) for file in old_files if file["id"] not in present_files]
+            db.executemany("DELETE FROM attachments WHERE id = ?", removed)
+            if storage:
+                db.executemany("INSERT INTO storage_cleanup (id) VALUES (?) ON CONFLICT DO NOTHING", removed)
+            editor = user["id"] if existing and not existing["draft"] else None
+            db.execute("""UPDATE records SET draft = ?, body = ?, revision = ?, updated = ?, editor = ?
+                          WHERE id = ?""",
+                       (int(draft), json.dumps(clean), revision + 1, time.time_ns(), editor, record_id))
+            if incoming_files:
+                uploaded = []
+                try:
+                    for file_id, mime, blob in incoming_files:
+                        uploaded.append(file_id)
+                        storage.upload(file_id, mime, blob)
+                except Exception:
+                    for file_id in uploaded:
+                        try:
+                            storage.delete(file_id)
+                        except Exception:
+                            self.log_error("Could not clean up an unfinished file upload")
+                    raise Problem(502, "File storage could not save this attachment. Try again.")
+        self.state(db, user)
+
+    def handle_route(self, method):
+        host = self.headers.get("Host", "").lower()
+        if host not in self.server.allowed_hosts:
+            raise Problem(403, "Unrecognized host.")
+        path = urlsplit(self.path).path
+        if method == "GET" and path == "/health" and not self.server.upload_only:
+            return self.json_response(200, {"ok": True})
+        guest_page = path.startswith("/receive/")
+        guest_assets = {"/styles.css", "/receive.js"}
+        guest_api = path.startswith("/api/receive/")
+        if self.server.upload_only and not (guest_page or path in guest_assets or guest_api):
+            raise Problem(404, "This address is for receipt uploads.")
+        if method == "GET" and (path in STATIC or guest_page):
+            name, mime = ("receive.html", "text/html") if guest_page else STATIC[path]
+            self.respond(200, (ROOT / name).read_bytes(), mime + "; charset=utf-8")
+            return
+        if not path.startswith("/api/"):
+            raise Problem(404, "Page not found.")
+        body = self.read_json() if method == "POST" else {}
+        with closing(database(self.server.db_path)) as db:
+            if guest_api:
+                return self.transfer_guest(db, path, method, body)
+            if method == "POST" and path == "/api/register":
+                return self.register(db, body)
+            if method == "POST" and path == "/api/login":
+                return self.login(db, body)
+            user = self.current_user(db)
+            if method == "GET" and path == "/api/state":
+                return self.state(db, user)
+            if not user:
+                raise Problem(401, "Sign in to continue.")
+            if method == "POST" and path == "/api/transfers":
+                return self.create_transfer(db, body)
+            if path.startswith("/api/transfers/"):
+                return self.transfer_owner(db, path.rsplit("/", 1)[-1], method)
+            if method == "GET" and path.startswith("/api/files/"):
+                file = db.execute("SELECT * FROM attachments WHERE id = ?", (path.rsplit("/", 1)[-1],)).fetchone()
+                if not file:
+                    raise Problem(404, "File not found.")
+                disposition = "inline; filename*=UTF-8''" + quote(file["name"], safe="")
+                try:
+                    content = self.server.storage.read(file["id"]) if self.server.storage else file["data"]
+                except Exception:
+                    raise Problem(502, "File storage could not open this attachment.")
+                return self.respond(200, content, file["mime"], (("Content-Disposition", disposition),))
+            if method == "POST" and path == "/api/save":
+                return self.save_record(db, user, body)
+            if method == "POST" and path == "/api/profile":
+                name = text(body.get("name", ""), 80)
+                if not name:
+                    raise Problem(400, "Enter a display name.")
+                with db:
+                    db.execute("UPDATE users SET name = ? WHERE id = ?", (name, user["id"]))
+                return self.state(db, self.current_user(db))
+            if method == "POST" and path == "/api/invite":
+                if not user["owner"]:
+                    raise Problem(403, "Only the workspace owner can create an invite.")
+                code = secrets.token_urlsafe(18)
+                now = int(time.time())
+                with db:
+                    db.execute("DELETE FROM invites WHERE expires <= ?", (now,))
+                    db.execute("INSERT INTO invites VALUES (?, ?)", (digest(code), now + 24 * 3600))
+                return self.json_response(201, {"code": code})
+            if method == "POST" and path == "/api/logout":
+                with db:
+                    db.execute("DELETE FROM sessions WHERE token = ?", (digest(self.token()),))
+                return self.json_response(200, {"ok": True}, (self.session_cookie(),))
+            if method == "POST" and path == "/api/scan":
+                if not os.environ.get("OPENAI_API_KEY"):
+                    raise Problem(503, "Receipt extraction is not configured.")
+                files = entries(body.get("files"), 8)
+                if not files:
+                    raise Problem(400, "Choose a receipt first.")
+                for file in files:
+                    decode_file(file)
+                    if file["type"] not in {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif"}:
+                        raise Problem(400, "Scanning supports PDF, JPEG, PNG, WebP, and GIF files.")
+                try:
+                    result = extract_receipt(files, payment=body.get("payment") is True)
+                except (URLError, TimeoutError, ValueError):
+                    raise Problem(502, "The receipt reader could not complete the scan. You can still enter details manually.")
+                return self.json_response(200, result)
+        raise Problem(404, "Endpoint not found.")
+
+    def dispatch(self, method):
+        try:
+            self.handle_route(method)
+        except Problem as error:
+            self.json_response(error.status, {"error": error.message})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+        except (ValueError, OverflowError):
+            self.json_response(400, {"error": "Invalid request data."})
+        except Exception:
+            self.log_error("Unexpected request failure")
+            self.json_response(500, {"error": "The server could not complete that request."})
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def log_request(self, code="-", size="-"):
+        if self.path.startswith(("/receive/", "/api/receive/", "/api/transfers/")):
+            self.log_message("%s [receipt transfer] %s", self.command, code)
+        else:
+            super().log_request(code, size)
+
+
+class BillroomServer(ThreadingHTTPServer):
+    next_cleanup = 0
+
+    def service_actions(self):
+        now = int(time.time())
+        if now < self.next_cleanup:
+            return
+        self.next_cleanup = now + 60
+        Thread(target=self.cleanup, args=(now,), daemon=True).start()
+
+    def cleanup(self, now):
+        try:
+            with closing(database(self.db_path)) as db, db:
+                db.execute("DELETE FROM transfers WHERE expires <= ?", (now,))
+                removed = db.execute("SELECT id FROM storage_cleanup LIMIT 10").fetchall() if self.storage else []
+            for file in removed:
+                self.storage.delete(file["id"])
+                with closing(database(self.db_path)) as db, db:
+                    db.execute("DELETE FROM storage_cleanup WHERE id = ?", (file["id"],))
+        except Exception:
+            print("Scheduled Billroom cleanup could not finish. It will retry.", file=sys.stderr)
+
+
+def main():
+    args = argparse.ArgumentParser(description="Run the Billroom workspace.")
+    args.add_argument("--port", type=int)
+    args.add_argument("--data-dir", type=Path, default=ROOT / ".billroom")
+    args.add_argument("--lan-ip", help="Optional IPv4 address for the upload-only Wi-Fi listener")
+    args.add_argument("--cloud", action="store_true", help="Use PostgreSQL and private object storage")
+    options = args.parse_args()
+    storage = None
+    setup_token = None
+    if options.cloud:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+        required = ("BILLROOM_DATABASE_URL", "BILLROOM_S3_ENDPOINT", "BILLROOM_S3_REGION",
+                    "BILLROOM_S3_BUCKET", "BILLROOM_S3_ACCESS_KEY", "BILLROOM_S3_SECRET_KEY",
+                    "BILLROOM_SETUP_TOKEN")
+        missing = [key for key in required if not os.environ.get(key)]
+        if missing:
+            args.error("Missing cloud settings: " + ", ".join(missing))
+        setup_token = os.environ["BILLROOM_SETUP_TOKEN"]
+        if len(setup_token) < 24:
+            args.error("The cloud setup code must be at least 24 characters long")
+        try:
+            storage = ObjectStorage()
+            storage.check()
+            db_path = os.environ["BILLROOM_DATABASE_URL"]
+            with closing(database(db_path)) as db:
+                db.initialize(SCHEMA)
+        except Exception:
+            args.error("Could not initialize PostgreSQL or the private storage bucket. Check the connection settings.")
+    else:
+        options.data_dir.mkdir(parents=True, exist_ok=True)
+        db_path = options.data_dir / "billroom.sqlite3"
+        with closing(database(db_path)) as db:
+            db.executescript(SCHEMA)
+    lan_ip = None
+    if options.lan_ip:
+        try:
+            lan_ip = ipaddress.IPv4Address(options.lan_ip)
+            if lan_ip.is_loopback or lan_ip.is_unspecified or lan_ip.is_multicast:
+                raise ValueError
+        except ValueError:
+            args.error("--lan-ip must be the PC's Wi-Fi IPv4 address")
+    host = "0.0.0.0" if options.cloud else "127.0.0.1"
+    public_host = (os.environ.get("BILLROOM_PUBLIC_HOST") or
+                   (os.environ.get("RENDER_EXTERNAL_HOSTNAME") if options.cloud else "") or "").lower()
+    if options.cloud and (lan_ip or not public_host):
+        args.error("Cloud mode needs an HTTPS public hostname and does not use --lan-ip")
+    default_port = int(os.environ.get("PORT", "10000")) if options.cloud else 8000
+    listen_port = options.port if options.port is not None else default_port
+    with BillroomServer((host, listen_port), BillroomHandler) as server:
+        server.db_path = db_path
+        server.storage = storage
+        server.setup_token = setup_token
+        port = server.server_port
+        server.allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        server.upload_only = False
+        if public_host:
+            server.allowed_hosts.add(public_host)
+        server.secure_cookie = options.cloud or os.environ.get("BILLROOM_SECURE_COOKIE") == "1"
+        server.transfer_origin = f"https://{public_host}" if public_host else None
+        upload_server = None
+        if lan_ip:
+            upload_server = ThreadingHTTPServer((str(lan_ip), port), BillroomHandler)
+            upload_server.db_path = server.db_path
+            upload_server.storage = None
+            upload_server.setup_token = None
+            upload_server.allowed_hosts = {f"{lan_ip}:{port}"}
+            upload_server.upload_only = True
+            server.transfer_origin = server.transfer_origin or f"http://{lan_ip}:{port}"
+            Thread(target=upload_server.serve_forever, daemon=True).start()
+            print(f"Wi-Fi upload listener is running at http://{lan_ip}:{port}", flush=True)
+        print(f"Billroom is running at http://127.0.0.1:{port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if upload_server:
+                upload_server.shutdown()
+                upload_server.server_close()
+
+
+if __name__ == "__main__":
+    main()

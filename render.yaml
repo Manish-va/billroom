@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: billroom
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-cloud.txt
+    startCommand: python server.py --cloud
+    healthCheckPath: /health
+    envVars:
+      - key: BILLROOM_DATABASE_URL
+        sync: false
+      - key: BILLROOM_S3_ENDPOINT
+        sync: false
+      - key: BILLROOM_S3_REGION
+        sync: false
+      - key: BILLROOM_S3_BUCKET
+        value: billroom-files
+      - key: BILLROOM_S3_ACCESS_KEY
+        sync: false
+      - key: BILLROOM_S3_SECRET_KEY
+        sync: false
+      - key: BILLROOM_SETUP_TOKEN
+        sync: false

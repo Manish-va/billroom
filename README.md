@@ -1,0 +1,41 @@
+# Billroom
+
+Billroom stores purchases, products, payments, and their attachments in one shared workspace. It runs locally with Python 3.12 or newer and SQLite from the Python standard library.
+
+## Start the workspace
+
+```powershell
+python server.py
+```
+
+Open [Billroom](http://127.0.0.1:8000) and create the first account. That account owns the workspace. From **Account settings**, create a one-use invite code for another person. A signed-in account supplies the name shown on a new purchase or edit.
+
+The database and attached files are stored in `.billroom/billroom.sqlite3`. Stop the server before copying the database for a backup. Use `--data-dir` to choose a different storage directory or `--port` to change the port.
+
+The built-in server listens on this PC. Access from other devices requires a separately configured HTTPS host or reverse proxy. When using a trusted HTTPS proxy on the same PC, preserve the public Host header and set `BILLROOM_PUBLIC_HOST` to the public host and `BILLROOM_SECURE_COOKIE=1` before starting Billroom.
+
+## Receive bill files by QR code
+
+Install the QR package with `python -m pip install -r requirements.txt`. In a purchase form, select **Receive via QR** under the attachment type you want. Scan the code with the other device or copy the upload link. The link accepts one batch of up to five files, expires after 10 minutes, and gives the sender access only to the upload form. Back on the PC, review the received files and save the purchase.
+
+For a phone on the same trusted Wi-Fi, run `ipconfig`, find the IPv4 address of the Wi-Fi adapter, and start Billroom with `python server.py --lan-ip YOUR_WIFI_IPV4_ADDRESS`. The PC dashboard stays at `http://127.0.0.1:8000`. Billroom opens a separate upload-only HTTP listener on the Wi-Fi address. Windows Firewall may need to allow connections to port 8000 on the private network. For devices outside the local network, configure the HTTPS host described above. Billroom uses that HTTPS address in the QR code when it is configured.
+
+## Enable receipt autofill
+
+Set the `OPENAI_API_KEY` environment variable for the server process, then start Billroom. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to override it with a model that supports image and PDF inputs and structured outputs.
+
+**Scan receipt** sends the selected receipt files to the OpenAI API for extraction. For payment receipts, select **Read receipt with OpenAI** on a payment row after attaching the files. Review suggested fields before saving. Manual entry and attachment storage work without an API key.
+
+## Move records from the browser-only version
+
+Open the original `index.html` directly in the browser where you created the records. Select your profile at the bottom of the sidebar and choose **Download browser backup**. Then open the server URL, sign in, and choose **Import browser backup** in **Account settings**. Imported records show your signed-in account as the uploader. The built-in demo records are excluded.
+
+## Host on Supabase Free and Render Free
+
+Create a Supabase Free project and a private Storage bucket named `billroom-files`. From the database **Connect** dialog, use the session-pooler PostgreSQL connection string. From Storage settings, enable S3 and generate server-side S3 credentials. Put the connection string, S3 endpoint, region, access key and secret in the corresponding fields of the ignored `.env` file. The Render and Supabase account API tokens are optional provisioning credentials and are separate from the runtime settings. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres) · [Supabase S3 settings](https://supabase.com/docs/guides/storage/s3/authentication)
+
+To copy an existing workspace, install `requirements-cloud.txt` and run `python migrate_cloud.py` before creating an account on the hosted site. It copies local user accounts, purchases, drafts, and attachments into an empty cloud workspace. Users sign in with their existing Billroom passwords. Sessions and upload links expire at cutover. Leave the local SQLite file as a backup.
+
+Create a Render Blueprint from `render.yaml` in a linked private Git repository. Select the Free web service and enter the six runtime values prompted by Render, including `BILLROOM_SETUP_TOKEN` from `.env`. The bucket name is set in the Blueprint. Never commit the credentials file. Open the Render service URL over HTTPS. An empty workspace uses the setup code for its first owner registration. A migrated workspace already has its original owner. [Render Blueprint settings](https://render.com/docs/blueprint-spec#prompting-for-secret-values)
+
+The free web service sleeps after 15 minutes without traffic. PostgreSQL and private Storage hold the data when Render sleeps. Supabase Free can pause an inactive project after one week. [Render Free limits](https://render.com/docs/free) · [Supabase Free limits](https://supabase.com/pricing)

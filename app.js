@@ -1,0 +1,913 @@
+'use strict';
+
+const iconPaths = {
+  receipt: '<path d="M5 3l2 2 2-2 3 2 3-2 2 2 2-2v18l-2-2-2 2-3-2-3 2-2-2-2 2zM9 9h6M9 13h6M9 17h3"/>',
+  home: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  box: '<path d="m12 3 9 5v8l-9 5-9-5V8l9-5zm-9 5 9 5 9-5m-9 5v8M7.5 5.5l9 5"/>',
+  card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/>',
+  briefcase: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-11 0v2h4v-2"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  scan: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5m2-3h12"/>',
+  sparkle: '<path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2z"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  rupee: '<path d="M6 4h12M6 8h12M6 4h4a4 4 0 1 1 0 8H6l9 8"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/>',
+  file: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8"/>',
+  download: '<path d="M12 4v12m-5-5 5 5 5-5M4 17v3h16v-3"/>',
+  qr: '<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm7 0v3m-7 4h3m4-1v1"/>',
+};
+
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
+const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const button = (label, action, glyph, style = '') => `<button type="button" class="button ${style}" data-action="${action}">${glyph ? icon(glyph) : ''}${esc(label)}</button>`;
+const cross = (label, action, glyph = 'close') => `<button type="button" class="button icon-button" aria-label="${esc(label)}" data-action="${action}">${icon(glyph)}</button>`;
+const tile = (glyph, color = '') => `<span class="tile ${color}">${icon(glyph)}</span>`;
+const moneyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
+const money = (value) => value === '' || value == null ? '—' : moneyFormat.format(Number(value));
+const formatDate = (value) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`)) : '—';
+const today = () => new Date().toLocaleDateString('en-CA');
+const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase();
+
+const starterPurchases = [
+  { id: 'sample-1', shop: 'Croma', date: '2026-05-24', reference: 'INV-1042', total: '12490', addedBy: 'Manish Kumar', items: [{ name: 'Wireless headphones', quantity: '1' }, { name: 'USB-C charger', quantity: '1' }, { name: 'Charging cable', quantity: '2' }], payments: [{ amount: '12490', date: '2026-05-24', method: 'Card' }], color: '' },
+  { id: 'sample-2', shop: 'IKEA', date: '2026-05-22', reference: 'INV-1038', total: '7850', addedBy: 'Priya Shah', items: [{ name: 'Storage box', quantity: '2' }, { name: 'Desk lamp', quantity: '1' }], payments: [{ amount: '5000', date: '2026-05-22', method: 'UPI' }], color: 'purple' },
+  { id: 'sample-3', shop: 'Reliance Digital', date: '2026-05-20', reference: 'INV-1034', total: '4299', addedBy: 'Manish Kumar', items: [{ name: 'Wi-Fi router', quantity: '1' }], payments: [{ amount: '4299', date: '2026-05-20', method: 'UPI' }], color: 'green' },
+  { id: 'sample-4', shop: 'Local Hardware Co.', date: '2026-05-17', reference: 'INV-1029', total: '2350', addedBy: 'Priya Shah', items: [{ name: 'Grout', quantity: '2', unit: 'bags' }, { name: 'Tile spacers', quantity: '1', unit: 'pack' }], payments: [], color: 'amber' },
+];
+const nav = {
+  overview: { label: 'Overview', icon: 'home' },
+  purchases: { label: 'Purchases', icon: 'receipt' },
+  products: { label: 'Products', icon: 'box' },
+  payments: { label: 'Payments', icon: 'card' },
+};
+const main = document.querySelector('#main');
+const sidebar = document.querySelector('#sidebar');
+const topbar = document.querySelector('#topbar');
+const dialog = document.querySelector('#dialog');
+const toast = document.querySelector('#toast');
+let state = { purchases: starterPurchases, drafts: [], profile: 'Manish Kumar' };
+let database;
+let view = 'overview';
+let search = '';
+let statusFilter = '';
+let editor;
+let toastTimer;
+let previewUrl;
+let previewReturn;
+const serverMode = location.protocol !== 'file:';
+let session;
+let scanner = false;
+let authFirst = false;
+let setupRequired = false;
+let transfer;
+
+async function api(path, payload) {
+  const options = payload === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
+    body: JSON.stringify(payload),
+  };
+  const response = await fetch('/api/' + path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && session) {
+      session = null;
+      dialog.close();
+      renderAuth();
+    }
+    throw new Error(data.error || 'The request could not be completed.');
+  }
+  return data;
+}
+
+function useServerState(data) {
+  session = data.user;
+  authFirst = data.first;
+  setupRequired = Boolean(data.setupRequired);
+  scanner = Boolean(data.scanner);
+  state = { purchases: data.purchases || [], drafts: data.drafts || [], profile: session?.name || '' };
+}
+
+function renderAuth(join = authFirst, message = '') {
+  sidebar.hidden = true;
+  topbar.hidden = true;
+  main.classList.add('auth-main');
+  const title = authFirst ? 'Create your workspace' : join ? 'Join your workspace' : 'Sign in to Billroom';
+  main.innerHTML = `<section class="auth-card">
+    <div class="brand auth-brand"><span class="brand-mark">${icon('receipt')}</span>Billroom</div>
+    <h1>${title}</h1>
+    <p class="section-note">${join ? 'Save and share your purchase records with your workspace.' : 'Open your purchases, bills, and payment records.'}</p>
+    <form id="auth-form" data-join="${join}" class="stack">
+      ${join ? field('Display name', 'name', '', 'required maxlength="80" autocomplete="name"') : ''}
+      ${field('Email', 'email', '', 'required type="email" maxlength="160" autocomplete="email"')}
+      ${field('Password', 'password', '', `required type="password" maxlength="160" autocomplete="${join ? 'new-password' : 'current-password'}" ${join ? 'minlength="12"' : ''}`)}
+      ${join && setupRequired ? field('Workspace setup code', 'setupToken', '', 'required maxlength="160" autocomplete="off"') : ''}
+      ${join && !authFirst ? field('Invite code', 'invite', '', 'required maxlength="100"') : ''}
+      <p class="notice" role="alert" id="auth-message" ${message ? '' : 'hidden'}>${esc(message)}</p>
+      <button type="submit" class="button primary">${authFirst ? 'Create workspace' : join ? 'Join workspace' : 'Sign in'}</button>
+    </form>
+    ${authFirst ? '' : button(join ? 'Back to sign in' : 'I have an invite code', join ? 'sign-in' : 'join', null, 'text-button')}
+    </section>`;
+}
+
+function encodeFile(file) {
+  if (file.id) return Promise.resolve(file);
+  if (!(file instanceof Blob)) return Promise.resolve(file);
+  if (file.size > 8 * 1024 * 1024) return Promise.reject(new Error('Each attachment must be 8 MB or smaller.'));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({
+      name: file.name,
+      type: file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : ''),
+      data: reader.result.split(',')[1],
+    });
+    reader.onerror = () => reject(new Error('An attachment could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function encodeRecord(record) {
+  const files = (list) => Promise.all((list || []).map(encodeFile));
+  const [bills, items, payments] = await Promise.all([
+    files(record.bills),
+    Promise.all(record.items.map(async (item) => ({ ...item, photos: await files(item.photos) }))),
+    Promise.all(record.payments.map(async (payment) => ({ ...payment, receipts: await files(payment.receipts) }))),
+  ]);
+  return { ...record, bills, items, payments };
+}
+
+async function saveServerRecord(record, draft, revision = record.revision || 0) {
+  const encoded = await encodeRecord(record);
+  const data = await api('save', { id: record.id, revision, draft, record: encoded });
+  useServerState(data);
+}
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('billroom', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('workspace');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function readState() {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction('workspace').objectStore('workspace').get('data');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function saveState(next) {
+  if (!database) throw new Error('Browser storage is unavailable.');
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction('workspace', 'readwrite');
+    transaction.objectStore('workspace').put(next, 'data');
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error);
+  });
+  state = next;
+}
+
+function notify(message) {
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
+}
+
+const paidOn = (purchase) => Math.round((purchase.payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0) * 100) / 100;
+function paymentStatus(purchase) {
+  if (!purchase.total) return 'No total';
+  if (paidOn(purchase) >= Number(purchase.total)) return 'Paid';
+  return paidOn(purchase) > 0 ? 'Partial' : 'Unpaid';
+}
+const balance = (purchase) => purchase.total ? Math.max(0, Math.round((Number(purchase.total) - paidOn(purchase)) * 100) / 100) : '';
+const pill = (status) => `<span class="pill ${status.toLowerCase()}">${esc(status)}</span>`;
+
+function renderChrome() {
+  sidebar.innerHTML = `
+    <a class="brand" href="#overview"><span class="brand-mark">${icon('receipt')}</span>Billroom</a>
+    <div class="workspace"><span class="workspace-icon">${icon('briefcase')}</span> My workspace</div>
+    <p class="nav-caption">Workspace</p>
+    <nav class="nav-links">${Object.entries(nav).map(([id, entry]) => `<a class="nav-link" href="#${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(entry.icon)}${entry.label}</a>`).join('')}</nav>
+    <div class="sidebar-bottom"><button type="button" class="profile" data-action="profile" aria-label="Account settings"><span class="avatar">${esc(initials(state.profile))}</span><span><strong>${esc(state.profile)}</strong><small>${session ? (session.owner ? 'Workspace owner' : 'Workspace member') : 'Local profile'}</small></span>${icon('more')}</button></div>`;
+  topbar.innerHTML = `<div class="crumb"><button class="button icon-button mobile-menu" type="button" data-action="menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">${icon('menu')}</button><span>Workspace</span>${icon('right')}<strong>${nav[view].label}</strong></div>
+    <div class="top-actions"><form class="searchbox" id="global-search" role="search">${icon('search')}<input type="search" name="search" autocomplete="off" placeholder="Search purchases" aria-label="Search purchases" value="${esc(search)}"><kbd aria-hidden="true">/</kbd></form></div>`;
+}
+
+function heading(title, description, action = '') {
+  return `<div class="page-heading"><div><h1>${title}</h1><p>${description}</p></div>${action}</div>`;
+}
+
+function purchaseRow(purchase) {
+  const { id, shop, reference, date, addedBy, items, total, color } = purchase;
+  return `<tr>
+    <td><div class="name-cell">${tile('receipt', color)}<button type="button" class="row-link" data-action="purchase:${id}"><strong>${esc(shop || 'Untitled purchase')}</strong><small>${esc(reference || 'No bill number')}</small></button></div></td>
+    <td>${formatDate(date)}</td><td>${items.length} ${items.length === 1 ? 'item' : 'items'}</td>
+    <td><div class="person-cell"><span class="avatar" aria-hidden="true">${esc(initials(addedBy))}</span>${esc(addedBy)}</div></td>
+    <td class="amount">${money(total)}</td><td>${pill(paymentStatus(purchase))}</td>
+    <td>${cross(`View ${shop || 'purchase'} details`, `purchase:${id}`, 'right')}</td>
+  </tr>`;
+}
+
+function purchaseTable(purchases) {
+  if (!purchases.length) return `<div class="empty">${icon('receipt')}<p>No purchases found.</p>${button('Add purchase', 'add', 'plus', 'primary')}</div>`;
+  return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr><th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Payment</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map(purchaseRow).join('')}</tbody></table></div>`;
+}
+
+function renderOverview() {
+  const purchases = state.purchases;
+  const pending = purchases.filter((purchase) => Number(balance(purchase)) > 0).length;
+  const productCount = new Set(purchases.flatMap((purchase) => purchase.items.map((item) => item.name.trim().toLowerCase()))).size;
+  const amount = purchases.reduce((sum, purchase) => sum + Number(purchase.total || 0), 0);
+  const metrics = [
+    ['receipt', '', 'Total purchases', purchases.length, 'Saved purchase records'],
+    ['box', 'purple', 'Products', productCount, 'Unique product names'],
+    ['rupee', 'green', 'Purchase value', money(amount), 'Total recorded value'],
+    ['clock', 'amber', 'Payments due', pending, 'Purchases with a balance'],
+  ];
+  return `${heading('Overview', 'Manage your purchases, products, and payment records.', button('Add purchase', 'add', 'plus', 'primary'))}
+    <section class="hero" aria-labelledby="scan-heading">
+      <div class="hero-content"><span class="hero-label">${icon('sparkle')} Receipt scanner</span><h2 id="scan-heading">From receipt to record.</h2><p>Upload a bill and review the details before saving.</p>${button('Scan receipt', 'scan', 'scan', 'dark')}</div>
+      <div class="hero-art" aria-hidden="true"><span class="art-orbit"></span><span class="art-card"></span><span class="paper"><b>RECEIPT</b><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i></span><span class="art-bubble">${icon('check')}</span><span class="art-sparkle">${icon('sparkle')}</span></div>
+    </section>
+    <section class="metrics" aria-label="Workspace totals">${metrics.map(([glyph, color, label, value, note]) => `<article class="metric">${tile(glyph, color)}<div><div class="metric-label">${label}</div><strong class="metric-value">${value}</strong><small>${note}</small></div></article>`).join('')}</section>
+    ${state.drafts.length ? `<section class="panel" style="margin-bottom: 16px"><div class="panel-header"><div><h2>Drafts</h2><p>Continue working on an unfinished purchase.</p></div><a class="button" href="#purchases">View drafts ${icon('arrow')}</a></div></section>` : ''}
+    <section class="panel"><div class="panel-header"><div><h2>Recent purchases</h2><p>Your latest saved purchase records.</p></div><a class="button" href="#purchases">View all ${icon('arrow')}</a></div>
+      ${purchaseTable(purchases.slice(0, 5))}
+      <div class="table-footer">${Math.min(purchases.length, 5)} of ${purchases.length} purchases</div>
+    </section>`;
+}
+
+function filteredPurchases() {
+  return state.purchases.filter((purchase) => {
+    const text = [purchase.shop, purchase.reference, purchase.addedBy, purchase.notes, ...purchase.items.map((item) => item.name)].join(' ').toLowerCase();
+    return text.includes(search.trim().toLowerCase()) && (!statusFilter || paymentStatus(purchase) === statusFilter);
+  });
+}
+
+function renderPurchases() {
+  return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
+    <div class="stack">
+      ${state.drafts.length ? `<section class="panel"><div class="panel-header"><h2>Drafts</h2></div><div class="filterbar">${state.drafts.map((draft) => button(draft.shop || 'Untitled draft', `draft:${draft.id}`, 'file')).join('')}</div></section>` : ''}
+      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div><div id="purchase-results">${purchaseTable(filteredPurchases())}</div></section>
+    </div>`;
+}
+
+function renderProducts() {
+  const rows = state.purchases.flatMap((purchase) => purchase.items.map((item) => `<tr><td><div class="name-cell">${tile('box', 'purple')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(item.name)}</strong></button></div></td><td>${esc(item.quantity)} ${esc(item.unit || '')}</td><td>${esc(purchase.shop || '—')}</td><td>${formatDate(purchase.date)}</td><td>${esc(purchase.addedBy)}</td></tr>`)).join('');
+  return `${heading('Products', 'See what was purchased and open its linked bill.')}<section class="panel"><div class="table-scroll"><table aria-label="Products"><thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Shop</th><th scope="col">Purchase date</th><th scope="col">Added by</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No products yet.</td></tr>'}</tbody></table></div></section>`;
+}
+
+function renderPayments() {
+  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${money(paidOn(purchase))}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(paymentStatus(purchase))}</td><td>${button('Edit payments', `edit:${purchase.id}`)}</td></tr>`).join('');
+  return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Status</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div></section>`;
+}
+
+function render() {
+  if (serverMode && !session) return renderAuth();
+  sidebar.hidden = false;
+  topbar.hidden = false;
+  main.classList.remove('auth-main');
+  const hash = location.hash.slice(1);
+  view = Object.hasOwn(nav, hash) ? hash : 'overview';
+  renderChrome();
+  main.innerHTML = { overview: renderOverview, purchases: renderPurchases, products: renderProducts, payments: renderPayments }[view]();
+}
+
+function showDialog(title, subtitle, content) {
+  dialog.innerHTML = `<div class="dialog-header"><div><h2 id="dialog-title">${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div>${cross('Close dialog', 'close')}</div>${content}`;
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+}
+
+function blankPurchase() {
+  return { id: makeId(), date: today(), shop: '', reference: '', total: '', notes: '', bills: [], items: [{ name: '', quantity: '1', photos: [] }], payments: [] };
+}
+
+function field(label, name, value = '', options = '') {
+  return `<label class="field">${esc(label)}<input name="${name}" value="${esc(value)}" ${options}></label>`;
+}
+
+function attachmentList(files, path, editable = false) {
+  if (!files?.length) return '';
+  return `<div class="file-chips">${files.map((file, index) => `<button type="button" class="file-chip" data-action="preview:${path}.${index}">${icon('file')}${esc(file.name)}</button>${editable ? `<button type="button" class="file-chip remove-file" aria-label="Remove ${esc(file.name)}" data-action="remove-file:${path}.${index}">${icon('close')}</button>` : ''}`).join('')}</div>`;
+}
+
+function fileField(label, path, files, accept = 'image/*,application/pdf') {
+  return `<label class="field full">${esc(label)} <span class="hint">Optional</span><input type="file" accept="${accept}" multiple data-attachments="${path}"></label>
+    ${serverMode ? `<div>${button('Receive via QR', `receive:${path}`, 'qr')}</div>` : ''}${attachmentList(files, path, true)}`;
+}
+
+function itemFields(item, index) {
+  return `<div class="repeat-row" data-item="${index}">
+    <div class="repeat-heading"><span>Product ${index + 1}</span>${editor.items.length > 1 ? cross(`Remove product ${index + 1}`, `remove-item:${index}`) : ''}</div>
+    <div class="field-grid">
+      ${field('Product name', 'name', item.name, 'required list="product-names"')}
+      ${field('Quantity', 'quantity', item.quantity, 'type="number" min="0.001" step="any" required')}
+      ${field('Unit', 'unit', item.unit, 'placeholder="e.g. pieces, boxes"')}
+      ${field('Unit price (₹)', 'price', item.price, 'type="number" min="0" step="0.01"')}
+      <div class="field full">${fileField('Product photos', `items.${index}.photos`, item.photos, 'image/*')}</div>
+    </div>
+  </div>`;
+}
+
+function paymentFields(payment, index) {
+  const methods = ['', 'UPI', 'Card', 'Cash', 'Bank transfer', 'Other'];
+  return `<div class="repeat-row" data-payment="${index}">
+    <div class="repeat-heading"><span>Payment ${index + 1}</span>${cross(`Remove payment ${index + 1}`, `remove-payment:${index}`)}</div>
+    <div class="field-grid">
+      ${field('Amount paid (₹)', 'amount', payment.amount, 'type="number" min="0.01" step="0.01"')}
+      ${field('Payment date', 'date', payment.date, 'type="date"')}
+      <label class="field">Payment method<select name="method">${methods.map((method) => `<option value="${method}" ${method === (payment.method || '') ? 'selected' : ''}>${method || 'Select a method'}</option>`).join('')}</select></label>
+      ${field('Transaction reference', 'reference', payment.reference)}
+      <div class="field full">${fileField('Payment receipts', `payments.${index}.receipts`, payment.receipts)}</div>
+      ${scanner && payment.receipts?.length ? `<div class="field full"><span>${button('Read receipt with OpenAI', `scan-payment:${index}`, 'scan')}</span>${payment.scanNote ? `<span class="hint">${esc(payment.scanNote)}</span>` : ''}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function editorTitle() {
+  if (state.purchases.some((purchase) => purchase.id === editor.id)) return 'Edit purchase';
+  return editor.scan ? 'Review receipt' : 'Add purchase';
+}
+
+function showEditor() {
+  const formTop = dialog.scrollTop;
+  const existing = state.purchases.some((purchase) => purchase.id === editor.id);
+  const names = new Set(state.purchases.flatMap((purchase) => purchase.items.map((item) => item.name)));
+  showDialog(editorTitle(), 'Products, bill attachments, and payments belong to the same purchase.', `
+    <form id="purchase-form">
+      <div class="dialog-body">
+        ${editor.scan ? `<div class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</div>` : ''}
+        <div class="notice" id="duplicate-message" hidden></div>
+        <fieldset class="form-section"><legend>Purchase details</legend><div class="field-grid" id="purchase-fields">
+          ${field('Shop name', 'shop', editor.shop, 'placeholder="e.g. Croma"')}
+          ${field('Purchase date', 'date', editor.date, 'type="date" required')}
+          ${field('Bill number', 'reference', editor.reference)}
+          ${field('Bill total (₹)', 'total', editor.total, 'type="number" min="0" step="0.01"')}
+          <label class="field full">Notes<textarea name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></label>
+          <div class="field full">${fileField('Bill photos or PDFs', 'bills', editor.bills)}</div>
+        </div></fieldset>
+        <fieldset class="form-section"><legend>Products</legend>
+          <datalist id="product-names">${[...names].map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
+          ${editor.items.map(itemFields).join('')}${button('Add product', 'add-item', 'plus')}
+        </fieldset>
+        <fieldset class="form-section" id="payment-editor"><legend>Payments</legend>
+          ${editor.payments.map(paymentFields).join('')}${button('Add payment', 'add-payment', 'plus')}
+        </fieldset>
+      </div>
+      <div class="dialog-footer">${!existing ? button('Save draft', 'save-draft', 'file', 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
+    </form>`);
+  dialog.scrollTop = formTop;
+  updateDuplicateWarning();
+}
+
+function readFields(container, fields) {
+  return Object.fromEntries(fields.map((name) => [name, container.querySelector(`[name="${name}"]`).value.trim()]));
+}
+
+function captureEditor() {
+  const form = document.querySelector('#purchase-form');
+  if (!form) return;
+  Object.assign(editor, readFields(form.querySelector('#purchase-fields'), ['shop', 'date', 'reference', 'total', 'notes']));
+  form.querySelectorAll('[data-item]').forEach((row, index) => {
+    Object.assign(editor.items[index], readFields(row, ['name', 'quantity', 'unit', 'price']));
+  });
+  form.querySelectorAll('[data-payment]').forEach((row, index) => {
+    Object.assign(editor.payments[index], readFields(row, ['amount', 'date', 'method', 'reference']));
+  });
+}
+
+function updateDuplicateWarning() {
+  const warning = document.querySelector('#duplicate-message');
+  if (!warning) return;
+  const { shop, reference } = readFields(document.querySelector('#purchase-fields'), ['shop', 'reference']);
+  const duplicate = shop && reference && state.purchases.find((purchase) => purchase.id !== editor.id &&
+    purchase.shop.toLowerCase() === shop.toLowerCase() && purchase.reference.toLowerCase() === reference.toLowerCase());
+  warning.hidden = !duplicate;
+  if (duplicate) warning.textContent = `A purchase from ${duplicate.shop} already uses bill number ${duplicate.reference}. Check your entry before saving.`;
+}
+
+function scanDialog() {
+  showDialog('Scan a receipt', 'Add a photo or PDF of the bill to start a purchase.', `
+    <div class="dialog-body"><div class="dropzone" id="receipt-dropzone">
+      ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
+      ${button('Choose files', 'select-receipt', 'upload', 'primary')}<input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
+    </div></div>
+    <div class="dialog-footer">${button('Try sample autofill', 'sample-scan', 'sparkle', 'push-left')}${button('Cancel', 'close')}</div>`);
+  const dropzone = document.querySelector('#receipt-dropzone');
+  dropzone.addEventListener('dragover', (event) => { event.preventDefault(); dropzone.classList.add('dragging'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragging'));
+  dropzone.addEventListener('drop', (event) => {
+    event.preventDefault();
+    dropzone.classList.remove('dragging');
+    scanFiles(event.dataTransfer.files);
+  });
+}
+
+function usableFiles(files, imageOnly = false) {
+  const chosen = [...files];
+  const supported = chosen.filter((file) => file.type.startsWith('image/') ||
+    (!imageOnly && (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name)))));
+  if (chosen.length !== supported.length) notify(imageOnly ? 'Choose an image for product photos.' : 'Choose image or PDF files.');
+  return supported;
+}
+
+function abandonTransfer() {
+  const current = transfer;
+  if (!current) return;
+  transfer = undefined;
+  clearTimeout(current.timer);
+  if (current.token) api('transfers/' + current.token, {}).catch(() => {});
+}
+
+function backFromTransfer() {
+  const scrollTop = transfer?.scrollTop || 0;
+  abandonTransfer();
+  showEditor();
+  dialog.scrollTop = scrollTop;
+}
+
+async function pollTransfer(current) {
+  if (transfer !== current) return;
+  const status = document.querySelector('#transfer-status');
+  if (!status) return;
+  if (Date.now() >= current.expires * 1000) {
+    status.textContent = 'This link has expired. Go back to generate a new code.';
+    return;
+  }
+  try {
+    const { files } = await api('transfers/' + current.token);
+    if (transfer !== current) return;
+    if (files.length) {
+      const parts = current.path.split('.');
+      const key = parts.pop();
+      const owner = parts.length ? resolvePath(editor, parts.join('.')) : editor;
+      owner[key] = [...(owner[key] || []), ...files.map(({ name, type, data }) => {
+        const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        return new File([bytes], name, { type });
+      })];
+      backFromTransfer();
+      notify(files.length === 1 ? 'File received. Save the purchase to keep it.' : `${files.length} files received. Save the purchase to keep them.`);
+      return;
+    }
+    status.textContent = 'Waiting for files…';
+  } catch (error) {
+    if (transfer !== current) return;
+    status.textContent = error.message;
+    if (error.message.includes('expired')) return;
+  }
+  current.timer = setTimeout(() => pollTransfer(current), 1500);
+}
+
+async function showTransfer(path) {
+  captureEditor();
+  const current = { path, scrollTop: dialog.scrollTop };
+  transfer = current;
+  const kind = path === 'bills' ? 'bill' : path.startsWith('items.') ? 'product' : 'payment';
+  const attachTo = { bill: 'Bill attachments', product: 'Product photos', payment: 'Payment receipts' }[kind];
+  const footer = `<div class="dialog-footer">${button('Back to purchase', 'receive-back')}</div>`;
+  showDialog('Receive via QR', attachTo, `<div class="dialog-body"><p role="status">Creating an upload link…</p></div>${footer}`);
+  try {
+    const result = await api('transfers', { kind });
+    if (transfer !== current) {
+      api('transfers/' + result.token, {}).catch(() => {});
+      return;
+    }
+    Object.assign(current, result);
+    showDialog('Receive via QR', attachTo, `
+      <div class="dialog-body transfer-body">
+        <p>Scan with your phone camera, then take a photo or select files. You can also open the link on another computer.</p>
+        <img class="transfer-qr" src="data:image/svg+xml;base64,${esc(result.qr)}" width="220" height="220" alt="QR code for the Billroom upload link">
+        <p id="transfer-status" role="status">Waiting for files…</p>
+        <div class="transfer-link"><label class="field">One-time upload link<input id="transfer-url" value="${esc(result.url)}" readonly></label>${button('Copy link', 'copy-transfer')}</div>
+        <p class="section-note">The link expires in 10 minutes. Keep this dialog open while sending.</p>
+      </div>${footer}`);
+    pollTransfer(current);
+  } catch (error) {
+    if (transfer !== current) return;
+    showDialog('Receive via QR', attachTo, `<div class="dialog-body"><div class="notice">${esc(error.message)}</div></div>${footer}`);
+  }
+}
+
+async function copyTransfer() {
+  const input = document.querySelector('#transfer-url');
+  try {
+    await navigator.clipboard.writeText(input.value);
+    notify('Upload link copied.');
+  } catch {
+    input.focus();
+    input.select();
+    if (document.execCommand('copy')) notify('Upload link copied.');
+    else notify('Use your browser’s copy command to copy the selected link.');
+  }
+}
+
+async function scanFiles(files) {
+  const bills = usableFiles(files);
+  if (!bills.length) return;
+  const draft = { ...blankPurchase(), bills, date: '', scan: 'upload' };
+  if (scanner) {
+    draft.scanNote = 'Reading your receipt. You can start entering details while the suggestions load.';
+  }
+  editor = draft;
+  showEditor();
+  if (!scanner) return;
+  try {
+    const result = await api('scan', { files: await Promise.all(bills.map(encodeFile)) });
+    if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form')) return;
+    captureEditor();
+    for (const key of ['shop', 'date', 'reference', 'total']) {
+      if (!draft[key] && typeof result[key] === 'string') draft[key] = result[key];
+    }
+    const untouched = draft.items.length === 1 && !draft.items[0].name &&
+      draft.items[0].quantity === '1' && !draft.items[0].unit && !draft.items[0].price && !draft.items[0].photos.length;
+    if (untouched && result.items?.length) draft.items = result.items.map((item) => ({ ...item, photos: [] }));
+    draft.scan = 'live';
+    draft.scanNote = ['Review the suggested details before saving.', ...(result.warnings || [])].join(' ');
+  } catch (error) {
+    if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form')) return;
+    captureEditor();
+    draft.scanNote = error.message;
+  }
+  showEditor();
+}
+
+async function scanPayment(index, trigger) {
+  captureEditor();
+  const draft = editor;
+  const payment = draft.payments[index];
+  trigger.disabled = true;
+  try {
+    const files = await Promise.all(payment.receipts.map(async (file) => {
+      if (!file.id) return encodeFile(file);
+      const response = await fetch('/api/files/' + encodeURIComponent(file.id));
+      if (!response.ok) throw new Error('A payment receipt could not be opened.');
+      return encodeFile(new File([await response.blob()], file.name, { type: file.type }));
+    }));
+    const result = await api('scan', { files, payment: true });
+    if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form') || !draft.payments.includes(payment)) return;
+    captureEditor();
+    for (const key of ['amount', 'date', 'method', 'reference']) {
+      if ((!payment[key] || (key === 'date' && payment[key] === draft.date)) && result[key]) payment[key] = result[key];
+    }
+    payment.scanNote = ['Review the suggested payment details.', ...(result.warnings || [])].join(' ');
+    showEditor();
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+function showDetail(id) {
+  const purchase = state.purchases.find((entry) => entry.id === id);
+  if (!purchase) return;
+  editor = purchase;
+  const detail = (label, value) => `<div><span>${label}</span><strong>${esc(value)}</strong></div>`;
+  showDialog(purchase.shop || 'Purchase details', `${purchase.reference || 'No bill number'} · ${formatDate(purchase.date)}`, `
+    <div class="dialog-body">
+      <div class="detail-grid">
+        ${detail('Bill total', money(purchase.total))}${detail('Amount paid', money(paidOn(purchase)))}${detail('Balance', money(balance(purchase)))}
+        ${detail('Added by', purchase.addedBy)}${detail('Last edited by', purchase.editedBy || '—')}${detail('Payment status', paymentStatus(purchase))}
+      </div>
+      ${purchase.notes ? `<div><h3>Notes</h3><p class="section-note">${esc(purchase.notes)}</p></div>` : ''}
+      <div><h3>Bill attachments</h3>${attachmentList(purchase.bills, 'bills') || '<p class="section-note">No bill files attached.</p>'}</div>
+      <div class="detail-list"><h3>Products</h3>${purchase.items.map((item, index) => `<article><strong>${esc(item.name)}</strong><p>${esc(item.quantity)} ${esc(item.unit || '')}${item.price ? ` · ${money(item.price)} each` : ''}</p>${attachmentList(item.photos, `items.${index}.photos`)}</article>`).join('')}</div>
+      <div class="detail-list"><h3>Payments</h3>${purchase.payments.map((payment, index) => `<article><strong>${money(payment.amount)} · ${esc(payment.method || 'Payment')}</strong><p>${formatDate(payment.date)}${payment.reference ? ` · ${esc(payment.reference)}` : ''}</p>${attachmentList(payment.receipts, `payments.${index}.receipts`)}</article>`).join('') || '<p class="section-note">No payments recorded.</p>'}</div>
+    </div>
+    <div class="dialog-footer">${button('Close', 'close')}${button('Edit purchase', `edit:${id}`, null, 'primary')}</div>`);
+}
+
+function openEditor(id, focusPayments = false) {
+  const purchase = [...state.purchases, ...state.drafts].find((entry) => entry.id === id);
+  editor = purchase ? structuredClone(purchase) : blankPurchase();
+  showEditor();
+  if (focusPayments) document.querySelector('#payment-editor').scrollIntoView({ block: 'center' });
+}
+
+function resolvePath(obj, path) {
+  return path.split('.').reduce((value, segment) => value?.[segment], obj);
+}
+
+function clearPreview() {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = undefined;
+}
+
+async function showPreview(path) {
+  const fromEditor = Boolean(document.querySelector('#purchase-form'));
+  captureEditor();
+  const file = resolvePath(editor, path);
+  if (!file) return;
+  let blob = file;
+  if (file.id) {
+    try {
+      const response = await fetch('/api/files/' + encodeURIComponent(file.id));
+      if (!response.ok) throw new Error();
+      blob = await response.blob();
+    } catch {
+      notify('The attachment could not be opened.');
+      return;
+    }
+  }
+  if (!dialog.open) return;
+  clearPreview();
+  previewUrl = URL.createObjectURL(blob);
+  previewReturn = fromEditor ? showEditor : () => showDetail(editor.id);
+  showDialog(file.name, '', `<div class="dialog-body">${file.type.startsWith('image/') ? `<img class="preview-image" src="${previewUrl}" alt="${esc(file.name)}">` : `<iframe class="preview-frame" title="PDF attachment" src="${previewUrl}"></iframe>`}</div>
+    <div class="dialog-footer">${button('Back', 'return-preview', null, 'push-left')}<a class="button" href="${previewUrl}" download="${esc(file.name)}">${icon('download')} Download</a></div>`);
+}
+
+async function persistEditor(asDraft, trigger) {
+  captureEditor();
+  const existing = state.purchases.find((purchase) => purchase.id === editor.id);
+  const record = structuredClone(editor);
+  record.addedBy ||= state.profile;
+  if (existing) record.editedBy = state.profile;
+  const next = {
+    ...state,
+    purchases: asDraft ? state.purchases : [record, ...state.purchases.filter((entry) => entry.id !== record.id)],
+    drafts: [...(asDraft ? [record] : []), ...state.drafts.filter((entry) => entry.id !== record.id)],
+  };
+  trigger.disabled = true;
+  try {
+    if (serverMode) await saveServerRecord(record, asDraft);
+    else await saveState(next);
+    if (dialog.open) {
+      if (asDraft) dialog.close();
+      else showDetail(record.id);
+    }
+    render();
+    notify(asDraft ? 'Draft saved.' : 'Purchase saved.');
+  } catch (error) {
+    notify(serverMode ? error.message : 'Could not save this record. Browser storage may be unavailable or full.');
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+function exportCsv() {
+  const cell = (value = '') => {
+    const text = String(value);
+    return `"${/^\s*[=+@\-\t\r\n]/.test(text) ? "'" : ''}${text.replaceAll('"', '""')}"`;
+  };
+  const rows = [['Shop', 'Bill number', 'Purchase date', 'Added by', 'Product', 'Quantity', 'Unit', 'Unit price']];
+  filteredPurchases().forEach((purchase) => purchase.items.forEach((item) => {
+    rows.push([purchase.shop, purchase.reference, purchase.date, purchase.addedBy, item.name, item.quantity, item.unit, item.price]);
+  }));
+  const url = URL.createObjectURL(new Blob(['\uFEFF', rows.map((row) => row.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'billroom-purchases.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportLocalRecords() {
+  try {
+    const purchases = state.purchases.filter((purchase) => !purchase.id.startsWith('sample-'));
+    const entries = [...purchases.map((record) => ({ record, draft: false })),
+      ...state.drafts.map((record) => ({ record, draft: true }))];
+    const records = await Promise.all(entries.map(async (entry) => ({ ...entry, record: await encodeRecord(entry.record) })));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ format: 'billroom-local-v1', records })], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'billroom-local-backup.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+async function importLocalRecords(file) {
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup.format !== 'billroom-local-v1' || !Array.isArray(backup.records)) {
+      throw new Error('Choose a Billroom local backup file.');
+    }
+    let count = 0;
+    for (const { record, draft } of backup.records) {
+      if ([...state.purchases, ...state.drafts].some((entry) => entry.id === record.id)) continue;
+      await saveServerRecord(record, draft, 0);
+      count += 1;
+    }
+    render();
+    notify(`Imported ${count} records.${count ? ' Your account is listed as the uploader.' : ''}`);
+  } catch (error) {
+    render();
+    notify(error.message);
+  }
+}
+
+function showProfile() {
+  showDialog(session ? 'Account settings' : 'Local profile', session?.email || 'This name is recorded when you add or edit a purchase.', `
+    <form id="profile-form">
+      <div class="dialog-body">
+        ${field('Display name', 'name', state.profile, 'required maxlength="80"')}
+        ${session?.owner ? `<div>${button('Create invite code', 'invite', 'plus')}<p class="section-note" id="invite-code"></p></div>` : ''}
+        ${session ? `<div>${button('Import browser backup', 'choose-import', 'upload')}<input type="file" id="backup-import" accept="application/json,.json" hidden></div>` : button('Download browser backup', 'local-export', 'download')}
+      </div>
+      <div class="dialog-footer">${session ? button('Sign out', 'logout', null, 'push-left') : ''}${button('Cancel', 'close')}<button type="submit" class="button primary">Save name</button></div>
+    </form>`);
+}
+
+async function accountAction(action) {
+  try {
+    if (action === 'logout') {
+      await api('logout', {});
+      useServerState(await api('state'));
+      dialog.close();
+      render();
+    } else {
+      const { code } = await api('invite', {});
+      document.querySelector('#invite-code').textContent = `${code} · One use, expires in 24 hours.`;
+    }
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target) {
+    if (event.target.closest('main, .nav-link, .brand')) {
+      sidebar.classList.remove('open');
+      topbar.querySelector('.mobile-menu')?.setAttribute('aria-expanded', 'false');
+    }
+    return;
+  }
+  const [action, argument] = target.dataset.action.split(':');
+  switch (action) {
+    case 'add': openEditor(); break;
+    case 'scan': scanDialog(); break;
+    case 'select-receipt': document.querySelector('#scan-files').click(); break;
+    case 'sample-scan':
+      editor = { ...blankPurchase(), shop: 'Green Basket', date: '2026-05-25', reference: 'GB-0218', total: '440', scan: 'sample',
+        items: [{ name: 'Almond milk', quantity: '2', unit: 'cartons', price: '150' }, { name: 'Rolled oats', quantity: '1', unit: 'bag', price: '140' }] };
+      showEditor();
+      break;
+    case 'purchase': showDetail(argument); break;
+    case 'draft': openEditor(argument); break;
+    case 'edit': openEditor(argument, view === 'payments' && !dialog.open); break;
+    case 'save-draft': persistEditor(true, target); break;
+    case 'add-item':
+      captureEditor();
+      editor.items.push({ name: '', quantity: '1', photos: [] });
+      showEditor();
+      dialog.querySelector(`[data-item="${editor.items.length - 1}"] input`).focus();
+      break;
+    case 'remove-item': captureEditor(); editor.items.splice(Number(argument), 1); showEditor(); break;
+    case 'add-payment':
+      captureEditor();
+      editor.payments.push({ amount: '', date: editor.date, method: '', reference: '', receipts: [] });
+      showEditor();
+      dialog.querySelector(`[data-payment="${editor.payments.length - 1}"] input`).focus();
+      break;
+    case 'remove-payment': captureEditor(); editor.payments.splice(Number(argument), 1); showEditor(); break;
+    case 'scan-payment': scanPayment(Number(argument), target); break;
+    case 'remove-file': {
+      captureEditor();
+      const path = argument.split('.');
+      const index = Number(path.pop());
+      resolvePath(editor, path.join('.')).splice(index, 1);
+      showEditor();
+      break;
+    }
+    case 'preview': showPreview(argument); break;
+    case 'return-preview': clearPreview(); previewReturn(); break;
+    case 'receive': showTransfer(argument); break;
+    case 'receive-back': backFromTransfer(); break;
+    case 'copy-transfer': copyTransfer(); break;
+    case 'close':
+      if (transfer) backFromTransfer();
+      else dialog.close();
+      break;
+    case 'export': exportCsv(); break;
+    case 'menu': target.setAttribute('aria-expanded', String(sidebar.classList.toggle('open'))); break;
+    case 'profile': showProfile(); break;
+    case 'sign-in': renderAuth(false); break;
+    case 'join': renderAuth(true); break;
+    case 'logout': case 'invite': accountAction(action); break;
+    case 'local-export': exportLocalRecords(); break;
+    case 'choose-import': document.querySelector('#backup-import').click(); break;
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target;
+  if (input.id === 'status-filter') {
+    statusFilter = input.value;
+    document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases());
+  }
+  if (input.id === 'scan-files') scanFiles(input.files);
+  if (input.id === 'backup-import') importLocalRecords(input.files[0]);
+  if (input.dataset.attachments) {
+    captureEditor();
+    const path = input.dataset.attachments.split('.');
+    const key = path.pop();
+    const owner = path.length ? resolvePath(editor, path.join('.')) : editor;
+    owner[key] = [...(owner[key] || []), ...usableFiles(input.files, key === 'photos')];
+    showEditor();
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'purchase-search') {
+    search = event.target.value;
+    topbar.querySelector('input').value = search;
+    document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases());
+  }
+  if (event.target.closest('#purchase-fields')) updateDuplicateWarning();
+});
+
+document.addEventListener('submit', async (event) => {
+  const form = event.target;
+  event.preventDefault();
+  if (form.id === 'auth-form') {
+    const submitter = event.submitter;
+    submitter.disabled = true;
+    try {
+      await api(form.dataset.join === 'true' ? 'register' : 'login', Object.fromEntries(new FormData(form)));
+      useServerState(await api('state'));
+      render();
+    } catch (error) {
+      const warning = form.querySelector('#auth-message');
+      warning.textContent = error.message;
+      warning.hidden = false;
+    } finally {
+      submitter.disabled = false;
+    }
+  }
+  if (form.id === 'purchase-form') persistEditor(false, event.submitter);
+  if (form.id === 'global-search') {
+    search = form.elements.search.value;
+    statusFilter = '';
+    if (view === 'purchases') render();
+    else location.hash = 'purchases';
+  }
+  if (form.id === 'profile-form') {
+    const name = form.elements.name.value.trim();
+    if (!name) return;
+    try {
+      if (serverMode) useServerState(await api('profile', { name }));
+      else await saveState({ ...state, profile: name });
+      dialog.close();
+      render();
+      notify('Profile updated.');
+    } catch {
+      notify('Could not save your profile.');
+    }
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === '/' && !dialog.open && !event.target.closest('input, textarea, select, [contenteditable]')) {
+    event.preventDefault();
+    topbar.querySelector('input')?.focus();
+  }
+});
+dialog.addEventListener('cancel', (event) => {
+  if (!transfer) return;
+  event.preventDefault();
+  backFromTransfer();
+});
+dialog.addEventListener('close', () => {
+  if (!dialog.open) {
+    clearPreview();
+    abandonTransfer();
+  }
+});
+window.addEventListener('hashchange', render);
+
+(async () => {
+  if (serverMode) {
+    try {
+      useServerState(await api('state'));
+      render();
+    } catch {
+      renderAuth(false, 'Billroom could not reach the server. Start server.py and open the address it prints.');
+    }
+    return;
+  }
+  try {
+    database = await openDatabase();
+    state = await readState() || state;
+  } catch {
+    notify('Browser storage is unavailable. Changes cannot be saved.');
+  }
+  render();
+})();

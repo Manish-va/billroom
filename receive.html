@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Send files to Billroom</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/receive.js" defer></script>
+</head>
+<body>
+  <main class="auth-main">
+    <section class="auth-card">
+      <div class="brand auth-brand"><span class="brand-mark" aria-hidden="true">B</span>Billroom</div>
+      <h1>Send files</h1>
+      <p id="receive-status" class="section-note" role="status">Checking your upload link…</p>
+      <form id="receive-form" class="stack" hidden>
+        <label class="field"><span id="receive-label">Files</span><input id="receive-files" type="file" multiple></label>
+        <label class="button camera-button" for="receive-camera">Take a photo</label>
+        <input type="file" id="receive-camera" accept="image/*" capture="environment" hidden>
+        <ul class="receive-list" id="receive-list" aria-label="Selected files"></ul>
+        <p id="receive-error" class="notice" role="alert" hidden></p>
+        <button class="button primary" id="receive-submit" type="submit" disabled>Send files</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>
