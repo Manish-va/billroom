@@ -1,0 +1,252 @@
+const assets = new URL('./receipt-assets/', import.meta.url);
+const MAX_PAGES = 12;
+const MAX_PIXELS = 4_000_000;
+const datePattern = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})|\d{1,2}[- ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[- ](?:\d{4}|\d{2}))\b/i;
+const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const heading = /\b(?:tax invoice|retail invoice|sales invoice|purchase receipt|cash receipt|cash memo|bill of supply|sale bill|sales bill|invoice|receipt)\b/i;
+const tableHeading = /\b(?:qty|quantity)\b.*\b(?:amount|rate|price|total)\b|\b(?:item|description|particulars|product)\b.*\b(?:qty|quantity|amount|rate|price)\b/i;
+const nonPurchase = /\b(?:pro\s*forma invoice|purchase order|quotation|delivery challan|delivery note|packing list|bank statement|salary slip|payslip|card transaction slip|payment successful|transfer successful|payment receipt)\b/i;
+const summaryLine = /^(?:\W*)(?:sub\s*[- ]?total|grand\s+total|net\s+(?:amount|payable|total)|total\b|amount\s+(?:due|paid|payable)|balance\b|round(?:ing|[- ]?off)|discount\b|gst\b|cgst\b|sgst\b|igst\b|tax\b|cash\b|change\b|payment\b|tender\b|card\b|credit\b|debit\b|upi\b|thank\b|page\b|coupon\b|delivery charge|shipping\b|packing charge)/i;
+const detailsLine = /\b(?:invoice|receipt|cash memo|bill of supply|gstin|pin code|phone|mobile|tel|address|email|www\.|date|cashier|terminal|customer|hsn|gst|tax)\b/i;
+const amountToken = /(?:₹\s*|\b(?:INR|Rs)\.?\s*)?(-?\d[\d,]*(?:\.\d{1,2})?)\s*$/i;
+
+function number(value) {
+  const text = String(value).trim().replace(/,/g, '');
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return '';
+  const parsed = Number(text);
+  return Number.isFinite(parsed) && parsed <= 999999999 ? String(parsed) : '';
+}
+
+function isoDate(value) {
+  if (!value) return '';
+  const parts = value.split(/[-/. ]+/);
+  const [first, middle, last] = parts;
+  const year = first.length === 4 ? Number(first) : Number(last) + (last.length === 2 ? 2000 : 0);
+  const month = /^[a-z]/i.test(middle) ? monthNames.indexOf(middle.slice(0, 3).toLowerCase()) + 1 : Number(middle);
+  const day = Number(first.length === 4 ? last : first);
+  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return '';
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCMonth() !== month - 1) return '';
+  return date.toISOString().slice(0, 10);
+}
+
+function endingAmount(line) {
+  const found = line.match(amountToken);
+  return found ? number(found[1]) : '';
+}
+
+function receiptTotal(lines) {
+  const labels = [
+    /\b(?:grand total|net payable|net total|total payable|total due|amount payable|amount due|invoice total|bill total)\b/i,
+    /^\s*(?:total(?: amount)?|net amount)\b/i,
+  ];
+  for (const label of labels) {
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index];
+      if (!label.test(line) || /\b(?:sub\s*total|cgst|sgst|igst|tax(?:es)?|discount|quantity|qty|savings)\b/i.test(line)) continue;
+      const amount = endingAmount(line);
+      if (amount) return amount;
+      if (/^\s*(?:₹|INR|Rs\.?)?\s*[\d,.]+\s*$/i.test(lines[index + 1] || '')) {
+        return endingAmount(lines[index + 1]);
+      }
+    }
+  }
+  return '';
+}
+
+function receiptItems(lines) {
+  const header = lines.findIndex((line) => tableHeading.test(line));
+  const start = header >= 0 ? header + 1 : Math.max(0, lines.findIndex((line) => datePattern.test(line)) + 1);
+  const rows = [];
+  const unitPattern = 'pcs?|pieces?|ea|nos?|packs?|box(?:es)?|bags?|kg|gm?|g|lit(?:re|er)s?|ml|ltr|l|sets?|units?';
+  const numeric = '[\\d,]+(?:\\.\\d+)?';
+  const withColumns = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s+(?:₹\s*)?(${numeric})\s+(?:₹\s*)?(${numeric})$`, 'i');
+  const explicitQuantity = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s*[@x×]\s*(?:₹\s*)?(${numeric})(?:\s+(?:₹\s*)?(${numeric}))?$`, 'i');
+  const quantityAndTotal = new RegExp(String.raw`^(.+?)\s+(${numeric})(?:\s*(${unitPattern}))?\s+(?:₹\s*)?(${numeric})$`, 'i');
+  const headerHasQuantity = header >= 0 && /\b(?:qty|quantity)\b/i.test(lines[header]);
+  const headerHasPrice = header >= 0 && /\b(?:rate|unit price|price each)\b/i.test(lines[header]);
+  for (const line of lines.slice(start)) {
+    if (summaryLine.test(line)) {
+      if (rows.length && /^(?:\W*)(?:sub\s*[- ]?total|grand\s+total|net\s+(?:amount|payable|total)|total\b)/i.test(line)) break;
+      continue;
+    }
+    if (detailsLine.test(line) || tableHeading.test(line) || datePattern.test(line)) continue;
+    const explicit = line.match(explicitQuantity);
+    const columns = line.match(withColumns);
+    const shortColumns = headerHasQuantity && line.match(quantityAndTotal);
+    let item;
+    if (explicit) {
+      item = { name: explicit[1], quantity: number(explicit[2]), unit: explicit[3] || '', price: number(explicit[4]) };
+    } else if (columns && (headerHasQuantity || columns[3])) {
+      const quantity = number(columns[2]);
+      const price = number(columns[4]);
+      const total = number(columns[5]);
+      if (!quantity || !price || !total || Math.abs(Number(quantity) * Number(price) - Number(total)) > 0.05) continue;
+      item = { name: columns[1], quantity, unit: columns[3] || '', price };
+    } else if (shortColumns && !headerHasPrice) {
+      item = { name: shortColumns[1], quantity: number(shortColumns[2]), unit: shortColumns[3] || '', price: '' };
+    } else if (header >= 0 && endingAmount(line) && /(?:\d\.\d{2}|₹\s*\d|\bRs\.?\s*\d)\s*$/i.test(line)) {
+      item = { name: line.replace(amountToken, ''), quantity: '', unit: '', price: '' };
+    }
+    if (!item) continue;
+    item.name = item.name.trim().replace(/^[*#]\s*/, '');
+    if (!/[a-z]{2}/i.test(item.name) || item.name.length > 160) continue;
+    rows.push(item);
+    if (rows.length >= 150) break;
+  }
+  return rows;
+}
+
+export function parseReceiptText(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/\u00a0/g, ' ').trim()).filter(Boolean);
+  const content = lines.join('\n');
+  const unreadable = { classification: 'unreadable', warnings: [] };
+  const unrelated = { classification: 'not_receipt', warnings: [] };
+  if ((content.match(/[a-z0-9]/gi) || []).length < 20) return unreadable;
+  const candidateDate = lines.find((line) => /\b(?:invoice|purchase|bill)?\s*date\b/i.test(line) && datePattern.test(line)) ||
+    lines.find((line) => datePattern.test(line));
+  const date = isoDate(candidateDate?.match(datePattern)?.[0]);
+  const printedTotal = receiptTotal(lines);
+  const reference = (content.match(/\b(?:invoice|receipt|bill)\s*(?:no\.?|number|#|id)\s*[:#]?\s*([a-z0-9][a-z0-9/-]{0,60})\b/i)?.[1] || '');
+  const items = receiptItems(lines);
+  const hasHeading = heading.test(content);
+  const hasTable = lines.some((line) => tableHeading.test(line));
+  const printedTax = /\b(?:GSTIN|CGST|SGST|IGST|VAT)\b/i.test(content);
+  const billSignals = [date, reference, printedTotal, hasTable, printedTax, items.length].filter(Boolean).length;
+  if (nonPurchase.test(lines.slice(0, 8).join(' ')) && !(hasTable && items.length && printedTotal && /\b(?:tax invoice|sales invoice)\b/i.test(content))) return unrelated;
+  if (!((hasHeading && billSignals >= 2) || (printedTotal && date && (items.length || (hasTable && printedTax))))) {
+    return hasHeading && billSignals ? unreadable : unrelated;
+  }
+  const seller = lines.find((line) => /^(?:sold|issued|billed)\s+by\s*:/i.test(line));
+  const shop = seller?.replace(/^[^:]+:\s*/, '') || lines.slice(0, 7).find(
+    (line) => !heading.test(line) && !detailsLine.test(line) && !summaryLine.test(line) &&
+      !datePattern.test(line) && !/^\d|@|https?:|[|]{2}/i.test(line) &&
+      line.length <= 100 && /[a-z]{3}/i.test(line) && !tableHeading.test(line),
+  ) || '';
+  const foreignCurrency = /(?:\b(?:USD|EUR|GBP|AED|CAD|AUD)\s*\d|\btotal[^\n]*(?:[$€£]|\b(?:USD|EUR|GBP|AED|CAD|AUD)\b))/i.test(content);
+  const warnings = [];
+  if (foreignCurrency) {
+    warnings.push('The bill appears to use a currency other than INR. Amounts are blank.');
+    items.forEach((item) => { item.price = ''; });
+  }
+  if (!items.length) warnings.push('No product rows could be read confidently. Add the products before saving.');
+  else if (items.some((item) => !item.quantity)) warnings.push('Some quantities were unclear. Check the product rows.');
+  return { classification: 'receipt', shop, date, reference, total: foreignCurrency ? '' : printedTotal, items, warnings };
+}
+
+function loadOcrScript() {
+  if (globalThis.Tesseract) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = new URL('tesseract.min.js', assets).href;
+    script.onload = resolve;
+    script.onerror = () => { script.remove(); reject(new Error('The receipt reader could not load. Try again.')); };
+    document.head.append(script);
+  });
+}
+
+function imageCanvas(width, height) {
+  const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (width * height)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(width * scale));
+  canvas.height = Math.max(1, Math.floor(height * scale));
+  return canvas;
+}
+
+function pdfLines(items) {
+  let line = '';
+  let lastY;
+  const lines = [];
+  for (const item of items) {
+    if (!item.str?.trim()) continue;
+    const y = item.transform[5];
+    if (line && Math.abs(y - lastY) > 3) {
+      lines.push(line);
+      line = '';
+    }
+    line += (line ? ' ' : '') + item.str.trim();
+    lastY = y;
+    if (item.hasEOL) {
+      lines.push(line);
+      line = '';
+    }
+  }
+  if (line) lines.push(line);
+  return lines.join('\n');
+}
+
+export async function readReceipt(files) {
+  let ocr;
+  let pagesRead = 0;
+  let technicalErrors = 0;
+  const documents = [];
+  async function recognize(canvas) {
+    if (!ocr) {
+      await loadOcrScript();
+      ocr = await globalThis.Tesseract.createWorker('eng', 1, {
+        workerPath: new URL('worker.min.js', assets).href,
+        corePath: new URL('tesseract-core-lstm.wasm.js', assets).href,
+        langPath: assets.href,
+      });
+      await ocr.setParameters({ tessedit_pageseg_mode: '4', preserve_interword_spaces: '1' });
+    }
+    return (await ocr.recognize(canvas)).data.text;
+  }
+  try {
+    for (const file of files) {
+      const pages = [];
+      try {
+        if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+          const pdfjs = await import(new URL('pdf.min.mjs', assets).href);
+          pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href;
+          const task = pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false,
+            wasmUrl: new URL('pdf-wasm/', assets).href, standardFontDataUrl: new URL('pdf-fonts/', assets).href });
+          try {
+            const document = await task.promise;
+            if (pagesRead + document.numPages > MAX_PAGES) return { classification: 'page_limit', warnings: [] };
+            for (let index = 1; index <= document.numPages; index += 1) {
+              const page = await document.getPage(index);
+              let text = pdfLines((await page.getTextContent()).items);
+              if ((text.match(/[a-z0-9]/gi) || []).length < 30) {
+                const viewport = page.getViewport({ scale: 2 });
+                const canvas = imageCanvas(viewport.width, viewport.height);
+                const scale = canvas.width / viewport.width;
+                await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport,
+                  transform: scale === 1 ? null : [scale, 0, 0, scale, 0, 0] }).promise;
+                text = await recognize(canvas);
+              }
+              pages.push(text);
+            }
+            pagesRead += document.numPages;
+          } finally {
+            await task.destroy().catch(() => {});
+          }
+        } else {
+          if (pagesRead >= MAX_PAGES) return { classification: 'page_limit', warnings: [] };
+          const image = await createImageBitmap(file);
+          try {
+            const canvas = imageCanvas(image.width, image.height);
+            canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+            pages.push(await recognize(canvas));
+            pagesRead += 1;
+          } finally {
+            image.close();
+          }
+        }
+      } catch {
+        technicalErrors += 1;
+      }
+      documents.push(pages.join('\n'));
+    }
+  } finally {
+    await ocr?.terminate();
+  }
+  if (technicalErrors || documents.some((text) => !text.trim())) return { classification: 'unreadable', warnings: [] };
+  const combined = parseReceiptText(documents.join('\n'));
+  if (documents.length > 1 && combined.classification === 'receipt' &&
+      documents.some((text) => parseReceiptText(text).classification === 'not_receipt' &&
+        !/(?:₹|\b(?:INR|total|[a-z][a-z ]+\s+\d+\.\d{2})\b)/i.test(text))) {
+    return { classification: 'not_receipt', warnings: [] };
+  }
+  return combined;
+}

@@ -12,7 +12,11 @@ def extract_receipt(files, payment=False):
             "Return empty strings for unclear or missing values. Use YYYY-MM-DD for the date "
             "only when unambiguous. Return decimal strings without currency signs and only "
             "use INR amounts. List printed products, excluding taxes, discounts and totals. "
-            "Never invent quantities. Flag ambiguity or non-INR currency in warnings."
+            "Never invent quantities. Flag ambiguity or non-INR currency in warnings. "
+            "Classify the batch as receipt, not_receipt, or unreadable before extracting. "
+            "Only accept an actual purchase bill, sales invoice or itemized retail receipt. "
+            "Reject unrelated files, quotations, payment-only slips, and mixed documents. "
+            "For not_receipt or unreadable, leave all purchase fields empty."
         ),
     }]
     if payment:
@@ -42,6 +46,10 @@ def extract_receipt(files, payment=False):
         schema = fields("amount", "date", "method", "reference")
     else:
         schema = fields("shop", "date", "reference", "total")
+        schema["properties"]["classification"] = {
+            "type": "string", "enum": ["receipt", "not_receipt", "unreadable"],
+        }
+        schema["required"].append("classification")
         schema["properties"]["items"] = {
             "type": "array", "items": fields("name", "quantity", "unit", "price"),
         }

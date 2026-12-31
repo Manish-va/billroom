@@ -68,6 +68,7 @@ let scanner = false;
 let authFirst = false;
 let setupRequired = false;
 let transfer;
+const defaultPurchaseDates = new WeakSet();
 
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
@@ -292,7 +293,9 @@ function showDialog(title, subtitle, content) {
 }
 
 function blankPurchase() {
-  return { id: makeId(), date: today(), shop: '', reference: '', total: '', notes: '', bills: [], items: [{ name: '', quantity: '1', photos: [] }], payments: [] };
+  const purchase = { id: makeId(), date: today(), shop: '', reference: '', total: '', notes: '', bills: [], items: [{ name: '', quantity: '1', photos: [] }], payments: [] };
+  defaultPurchaseDates.add(purchase);
+  return purchase;
 }
 
 function field(label, name, value = '', options = '') {
@@ -305,7 +308,8 @@ function attachmentList(files, path, editable = false) {
 }
 
 function fileField(label, path, files, accept = 'image/*,application/pdf') {
-  return `<label class="field full">${esc(label)} <span class="hint">Optional</span><input type="file" accept="${accept}" multiple data-attachments="${path}"></label>
+  const checkable = path === 'bills' && serverMode;
+  return `<label class="field full">${esc(label)} <span class="hint">Optional${checkable ? (scanner ? ' · Bill uploads use OpenAI to suggest details' : ' · Bill uploads are read in this browser') : ''}</span><input type="file" accept="${accept}" multiple data-attachments="${path}" ${checkable && editor.billPending ? 'disabled' : ''}></label>
     ${serverMode ? `<div>${button('Receive via QR', `receive:${path}`, 'qr')}</div>` : ''}${attachmentList(files, path, true)}`;
 }
 
@@ -357,7 +361,11 @@ function showEditor() {
           ${field('Bill number', 'reference', editor.reference)}
           ${field('Bill total (₹)', 'total', editor.total, 'type="number" min="0" step="0.01"')}
           <label class="field full">Notes<textarea name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></label>
-          <div class="field full">${fileField('Bill photos or PDFs', 'bills', editor.bills)}</div>
+          <div class="field full">
+            ${fileField('Bill photos or PDFs', 'bills', editor.bills)}
+            ${editor.billNote ? `<div class="notice" role="${editor.billRejected ? 'alert' : 'status'}">${esc(editor.billNote)}</div>` : ''}
+            ${serverMode && editor.bills?.length && !editor.billPending ? `<div>${button('Read attached bill', 'read-attached', 'scan')}</div>` : ''}
+          </div>
         </div></fieldset>
         <fieldset class="form-section"><legend>Products</legend>
           <datalist id="product-names">${[...names].map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
@@ -370,6 +378,11 @@ function showEditor() {
       <div class="dialog-footer">${!existing ? button('Save draft', 'save-draft', 'file', 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
     </form>`);
   dialog.scrollTop = formTop;
+  if (editor.billPending) {
+    dialog.querySelectorAll('[data-action="save-draft"], [data-action^="receive:"], [data-action^="preview:"], [data-action^="remove-file:bills."], button[type="submit"]').forEach((control) => {
+      control.disabled = true;
+    });
+  }
   updateDuplicateWarning();
 }
 
@@ -402,7 +415,7 @@ function updateDuplicateWarning() {
 function scanDialog() {
   showDialog('Scan a receipt', 'Add a photo or PDF of the bill to start a purchase.', `
     <div class="dialog-body"><div class="dropzone" id="receipt-dropzone">
-      ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
+      ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : serverMode ? 'Billroom reads receipt photos and PDFs in your browser.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
       ${button('Choose files', 'select-receipt', 'upload', 'primary')}<input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
     </div></div>
     <div class="dialog-footer">${button('Try sample autofill', 'sample-scan', 'sparkle', 'push-left')}${button('Cancel', 'close')}</div>`);
@@ -454,12 +467,17 @@ async function pollTransfer(current) {
       const parts = current.path.split('.');
       const key = parts.pop();
       const owner = parts.length ? resolvePath(editor, parts.join('.')) : editor;
-      owner[key] = [...(owner[key] || []), ...files.map(({ name, type, data }) => {
+      const received = files.map(({ name, type, data }) => {
         const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
         return new File([bytes], name, { type });
-      })];
+      });
       backFromTransfer();
-      notify(files.length === 1 ? 'File received. Save the purchase to keep it.' : `${files.length} files received. Save the purchase to keep them.`);
+      if (key === 'bills') reviewBillFiles(received);
+      else {
+        owner[key] = [...(owner[key] || []), ...received];
+        showEditor();
+        notify(files.length === 1 ? 'File received. Save the purchase to keep it.' : `${files.length} files received. Save the purchase to keep them.`);
+      }
       return;
     }
     status.textContent = 'Waiting for files…';
@@ -514,32 +532,98 @@ async function copyTransfer() {
   }
 }
 
-async function scanFiles(files) {
+function scanFiles(files) {
   const bills = usableFiles(files);
   if (!bills.length) return;
-  const draft = { ...blankPurchase(), bills, date: '', scan: 'upload' };
-  if (scanner) {
-    draft.scanNote = 'Reading your receipt. You can start entering details while the suggestions load.';
-  }
-  editor = draft;
+  editor = { ...blankPurchase(), bills: serverMode ? [] : bills, date: '' };
+  if (!serverMode) editor.scan = 'upload';
   showEditor();
-  if (!scanner) return;
-  try {
-    const result = await api('scan', { files: await Promise.all(bills.map(encodeFile)) });
-    if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form')) return;
-    captureEditor();
-    for (const key of ['shop', 'date', 'reference', 'total']) {
-      if (!draft[key] && typeof result[key] === 'string') draft[key] = result[key];
+  if (serverMode) reviewBillFiles(bills);
+}
+
+async function attachmentFile(file) {
+  if (!file.id) return file;
+  const response = await fetch('/api/files/' + encodeURIComponent(file.id));
+  if (!response.ok) throw new Error('The attachment could not be opened.');
+  return new File([await response.blob()], file.name, { type: file.type });
+}
+
+async function analyzeBillFiles(files) {
+  if (scanner) {
+    try {
+      const result = await api('scan', { files: await Promise.all(files.map(encodeFile)) });
+      if (['receipt', 'not_receipt', 'unreadable'].includes(result.classification)) return result;
+    } catch {
+      // Use the built-in reader if the configured service cannot complete this scan.
     }
-    const untouched = draft.items.length === 1 && !draft.items[0].name &&
-      draft.items[0].quantity === '1' && !draft.items[0].unit && !draft.items[0].price && !draft.items[0].photos.length;
-    if (untouched && result.items?.length) draft.items = result.items.map((item) => ({ ...item, photos: [] }));
-    draft.scan = 'live';
-    draft.scanNote = ['Review the suggested details before saving.', ...(result.warnings || [])].join(' ');
-  } catch (error) {
-    if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form')) return;
-    captureEditor();
-    draft.scanNote = error.message;
+  }
+  const { readReceipt } = await import('./receipt_scan.mjs');
+  return readReceipt(files);
+}
+
+function applyBillSuggestions(draft, result) {
+  for (const key of ['shop', 'reference']) {
+    if (!draft[key] && typeof result[key] === 'string') draft[key] = result[key].trim().slice(0, 160);
+  }
+  if (!draft.total && /^\d{1,9}(?:\.\d{1,2})?$/.test(result.total)) draft.total = result.total;
+  if (!draft.date || defaultPurchaseDates.has(draft)) {
+    draft.date = /^\d{4}-\d{2}-\d{2}$/.test(result.date) ? result.date : '';
+    defaultPurchaseDates.delete(draft);
+  }
+  const [first] = draft.items;
+  const untouched = draft.items.length === 1 && !first.name && first.quantity === '1' && !first.unit && !first.price && !first.photos.length;
+  const suggestions = Array.isArray(result.items) ? result.items.filter((item) => item?.name?.trim()).slice(0, 150) : [];
+  if (untouched && suggestions.length) {
+    draft.items = suggestions.map(({ name, quantity, unit, price }) => ({
+      name: name.trim().slice(0, 160),
+      quantity: /^\d{1,9}(?:\.\d+)?$/.test(quantity) && Number(quantity) >= 0.001 ? String(quantity) : '',
+      unit: typeof unit === 'string' ? unit.trim().slice(0, 160) : '',
+      price: /^\d{1,9}(?:\.\d{1,2})?$/.test(price) ? String(price) : '',
+      photos: [],
+    }));
+  }
+  const warnings = Array.isArray(result.warnings) ? result.warnings.filter((warning) => typeof warning === 'string') : [];
+  if (!untouched && suggestions.length) warnings.push('The product rows you already entered were kept.');
+  return ['Bill recognized. Review the suggested details before saving.', ...warnings].join(' ');
+}
+
+async function reviewBillFiles(bills, attach = true) {
+  const draft = editor;
+  if (!bills?.length || draft.billPending) return;
+  captureEditor();
+  draft.billRejected = false;
+  const sizeInvalid = bills.some((file) => !file.id && (!file.size || file.size > 8 * 1024 * 1024));
+  if (sizeInvalid || bills.length > 8) {
+    draft.billRejected = true;
+    draft.billNote = 'Choose up to eight bill images or PDFs, each no larger than 8 MB.';
+    showEditor();
+    return;
+  }
+  draft.billPending = true;
+  draft.billNote = 'Checking the bill and reading its details…';
+  showEditor();
+  let result;
+  try {
+    result = await analyzeBillFiles(await Promise.all(bills.map(attachmentFile)));
+  } catch {
+    result = { classification: 'unavailable' };
+  }
+  if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form')) return;
+  captureEditor();
+  draft.billPending = false;
+  draft.billRejected = result.classification !== 'receipt';
+  if (draft.billRejected) {
+    const messages = {
+      not_receipt: 'This does not look like a purchase bill. Choose a bill, sales invoice, or itemized receipt.',
+      unreadable: 'Billroom could not read a purchase bill in these files. Try a clearer photo or an unlocked PDF.',
+      page_limit: 'This bill has more than 12 pages. Upload the pages with the purchase details.',
+      unavailable: 'The bill reader could not complete this check. Try again or enter the purchase manually.',
+    };
+    draft.billNote = [messages[result.classification] || messages.unreadable,
+      attach ? 'The files were not attached.' : 'The existing attachments are still in this purchase.'].join(' ');
+  } else {
+    if (attach) draft.bills = [...(draft.bills || []), ...bills];
+    draft.billNote = applyBillSuggestions(draft, result);
   }
   showEditor();
 }
@@ -550,12 +634,7 @@ async function scanPayment(index, trigger) {
   const payment = draft.payments[index];
   trigger.disabled = true;
   try {
-    const files = await Promise.all(payment.receipts.map(async (file) => {
-      if (!file.id) return encodeFile(file);
-      const response = await fetch('/api/files/' + encodeURIComponent(file.id));
-      if (!response.ok) throw new Error('A payment receipt could not be opened.');
-      return encodeFile(new File([await response.blob()], file.name, { type: file.type }));
-    }));
+    const files = await Promise.all(payment.receipts.map(async (file) => encodeFile(await attachmentFile(file))));
     const result = await api('scan', { files, payment: true });
     if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form') || !draft.payments.includes(payment)) return;
     captureEditor();
@@ -631,6 +710,7 @@ async function showPreview(path) {
 }
 
 async function persistEditor(asDraft, trigger) {
+  if (editor.billPending) return;
   captureEditor();
   const existing = state.purchases.find((purchase) => purchase.id === editor.id);
   const record = structuredClone(editor);
@@ -779,6 +859,7 @@ document.addEventListener('click', (event) => {
       break;
     case 'remove-payment': captureEditor(); editor.payments.splice(Number(argument), 1); showEditor(); break;
     case 'scan-payment': scanPayment(Number(argument), target); break;
+    case 'read-attached': reviewBillFiles(editor.bills, false); break;
     case 'remove-file': {
       captureEditor();
       const path = argument.split('.');
@@ -819,8 +900,14 @@ document.addEventListener('change', (event) => {
     captureEditor();
     const path = input.dataset.attachments.split('.');
     const key = path.pop();
+    const files = usableFiles(input.files, key === 'photos');
+    if (key === 'bills' && serverMode) {
+      input.value = '';
+      reviewBillFiles(files);
+      return;
+    }
     const owner = path.length ? resolvePath(editor, path.join('.')) : editor;
-    owner[key] = [...(owner[key] || []), ...usableFiles(input.files, key === 'photos')];
+    owner[key] = [...(owner[key] || []), ...files];
     showEditor();
   }
 });
@@ -832,6 +919,7 @@ document.addEventListener('input', (event) => {
     document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases());
   }
   if (event.target.closest('#purchase-fields')) updateDuplicateWarning();
+  if (event.target.matches('#purchase-fields [name="date"]')) defaultPurchaseDates.delete(editor);
 });
 
 document.addEventListener('submit', async (event) => {

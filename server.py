@@ -33,7 +33,11 @@ for dependency_folder in ("deps", "cloud-deps"):
         sys.path.insert(0, str(local_dependencies))
 STATIC = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript"),
-          "/receive.js": ("receive.js", "text/javascript")}
+          "/receive.js": ("receive.js", "text/javascript"),
+          "/receipt_scan.mjs": ("receipt_scan.mjs", "text/javascript")}
+RECEIPT_ASSETS = ROOT / "receipt-assets"
+RECEIPT_ASSET_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm",
+                       ".gz": "application/gzip", ".ttf": "font/ttf", ".pfb": "application/octet-stream"}
 COOKIE = "billroom_session"
 SESSION_SECONDS = 7 * 24 * 3600
 FILE_LIMIT = 8 * 1024 * 1024
@@ -181,13 +185,13 @@ class BillroomHandler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(20)
 
-    def respond(self, status, content, mime, headers=()):
+    def respond(self, status, content, mime, headers=(), cache="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         for key, value in headers:
             self.send_header(key, value)
         self.end_headers()
@@ -484,6 +488,12 @@ class BillroomHandler(BaseHTTPRequestHandler):
         guest_api = path.startswith("/api/receive/")
         if self.server.upload_only and not (guest_page or path in guest_assets or guest_api):
             raise Problem(404, "This address is for receipt uploads.")
+        if method == "GET" and path.startswith("/receipt-assets/"):
+            asset = (RECEIPT_ASSETS / path.removeprefix("/receipt-assets/")).resolve()
+            mime = RECEIPT_ASSET_TYPES.get(asset.suffix)
+            if not asset.is_relative_to(RECEIPT_ASSETS) or not mime or not asset.is_file():
+                raise Problem(404, "Receipt reader asset not found.")
+            return self.respond(200, asset.read_bytes(), mime, cache="public, max-age=86400")
         if method == "GET" and (path in STATIC or guest_page):
             name, mime = ("receive.html", "text/html") if guest_page else STATIC[path]
             self.respond(200, (ROOT / name).read_bytes(), mime + "; charset=utf-8")

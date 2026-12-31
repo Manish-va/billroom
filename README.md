@@ -20,11 +20,13 @@ Install the QR package with `python -m pip install -r requirements.txt`. In a pu
 
 For a phone on the same trusted Wi-Fi, run `ipconfig`, find the IPv4 address of the Wi-Fi adapter, and start Billroom with `python server.py --lan-ip YOUR_WIFI_IPV4_ADDRESS`. The PC dashboard stays at `http://127.0.0.1:8000`. Billroom opens a separate upload-only HTTP listener on the Wi-Fi address. Windows Firewall may need to allow connections to port 8000 on the private network. For devices outside the local network, configure the HTTPS host described above. Billroom uses that HTTPS address in the QR code when it is configured.
 
-## Enable receipt autofill
+## Receipt autofill
 
-Set the `OPENAI_API_KEY` environment variable for the server process, then start Billroom. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to override it with a model that supports image and PDF inputs and structured outputs.
+Billroom checks new bill attachments from the file picker, the receipt scanner, and QR uploads. Clear English bill photos and PDFs can fill the purchase form using browser-based text recognition. Billroom leaves unclear details blank and returns a message when it cannot recognize a purchase bill. The recognized fields are editable. Product photos, payment receipts, and manual purchases follow their own workflows.
 
-**Scan receipt** sends the selected receipt files to the OpenAI API for extraction. For payment receipts, select **Read receipt with OpenAI** on a payment row after attaching the files. Review suggested fields before saving. Manual entry and attachment storage work without an API key.
+Browser-based reading requires no API key. For optional OpenAI analysis, set `OPENAI_API_KEY` for the server process. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to select another model with image, PDF, and structured-output support.
+
+With OpenAI analysis enabled, new bill uploads are sent to the OpenAI API for classification and extraction. For payment receipts, select **Read receipt with OpenAI** on a payment row after attaching the files.
 
 ## Move records from the browser-only version
 
