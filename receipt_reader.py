@@ -20,7 +20,8 @@ BILL_INSTRUCTIONS = (
     "different total. Return decimal strings without currency signs. Only use INR amounts; flag other currencies "
     "and leave all amount fields blank. Read item descriptions, quantities, units, and printed unit rates. "
     "Keep codes, tax, discounts, and totals out of item rows. Do not treat a line total as a unit rate. "
-    "For a ride, delivery, or other service, list the billed service as an item. When the document clearly covers "
+    "Classify each item as product for a tangible good, service for work, transport, or delivery, or unknown when unclear. "
+    "For a ride, delivery, or other service, list the billed service as an item with kind service. When the document clearly covers "
     "one ride or delivery, quantity may be 1. Leave unclear or missing fields blank, and note anything that needs "
     "review in warnings. Do not invent details."
 )
@@ -62,9 +63,10 @@ def extract_receipt(files, payment=False):
             "type": "string", "enum": ["receipt", "not_receipt", "unreadable"],
         }
         schema["required"].append("classification")
-        schema["properties"]["items"] = {
-            "type": "array", "items": fields("name", "quantity", "unit", "price"),
-        }
+        item = fields("name", "quantity", "unit", "price")
+        item["properties"]["kind"] = {"type": "string", "enum": ["product", "service", "unknown"]}
+        item["required"].append("kind")
+        schema["properties"]["items"] = {"type": "array", "items": item}
         schema["required"].append("items")
     schema["properties"]["warnings"] = {"type": "array", "items": {"type": "string"}}
     schema["required"].append("warnings")

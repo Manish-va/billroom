@@ -313,6 +313,47 @@ function fileField(label, path, files, accept = 'image/*,application/pdf') {
     ${serverMode ? `<div>${button('Receive via QR', `receive:${path}`, 'qr')}</div>` : ''}${attachmentList(files, path, true)}`;
 }
 
+function missingProductPhoto(item) {
+  return item.kind === 'product' && !item.photos?.length;
+}
+
+function evidencePrompt() {
+  if (editor.billPending) return '';
+  const bills = editor.bills || [];
+  const withoutBill = editor.evidencePrompt === 'without-bill' && !bills.length;
+  const forProducts = editor.evidencePrompt === 'products' && editor.items.some(missingProductPhoto);
+  const needsPhoto = forProducts || (withoutBill && !editor.items.some((item) => item.photos?.length));
+  const needsPayment = withoutBill && !editor.payments.some((payment) => payment.receipts?.length);
+  if (needsPhoto || needsPayment) {
+    const title = withoutBill ? 'Record without a bill' : 'Add product photos?';
+    const description = withoutBill
+      ? 'A product photo or payment receipt can help document this purchase. Both are optional.'
+      : 'You can attach photos to the physical items on this bill.';
+    return `<section class="evidence-prompt" id="evidence-prompt" aria-label="${esc(title)}">
+      <strong>${esc(title)}</strong><p>${esc(description)}</p>
+      <div class="evidence-actions">
+        ${needsPhoto ? button('Add product photos', 'evidence-photo', 'plus') : ''}
+        ${needsPayment ? button('Add payment receipt', 'evidence-payment', 'card') : ''}
+        ${button('Skip', 'evidence-skip', null, 'text-button')}
+      </div>
+    </section>`;
+  }
+  if (!bills.length && !withoutBill) return `<div>${button('No bill available', 'without-bill', null, 'text-button')}</div>`;
+  return '';
+}
+
+function focusAttachment(path) {
+  const input = dialog.querySelector(`[data-attachments="${path}"]`);
+  if (!input) return;
+  input.scrollIntoView({ block: 'center' });
+  input.focus({ preventScroll: true });
+  input.click();
+}
+
+function blankPayment() {
+  return { amount: '', date: editor.date, method: '', reference: '', receipts: [] };
+}
+
 function itemFields(item, index) {
   return `<div class="repeat-row" data-item="${index}">
     <div class="repeat-heading"><span>Item ${index + 1}</span>${editor.items.length > 1 ? cross(`Remove item ${index + 1}`, `remove-item:${index}`) : ''}</div>
@@ -321,7 +362,7 @@ function itemFields(item, index) {
       ${field('Quantity', 'quantity', item.quantity, 'type="number" min="0.001" step="any" required')}
       ${field('Unit', 'unit', item.unit, 'placeholder="e.g. pieces, boxes"')}
       ${field('Unit price (₹)', 'price', item.price, 'type="number" min="0" step="0.01"')}
-      <div class="field full">${fileField('Product photos', `items.${index}.photos`, item.photos, 'image/*')}</div>
+      ${item.kind !== 'service' || item.photos?.length ? `<div class="field full">${fileField('Product photos', `items.${index}.photos`, item.photos, 'image/*')}</div>` : ''}
     </div>
   </div>`;
 }
@@ -365,6 +406,7 @@ function showEditor() {
             ${fileField('Bill photos or PDFs', 'bills', editor.bills)}
             ${editor.billNote ? `<div class="notice" role="${editor.billRejected ? 'alert' : 'status'}">${esc(editor.billNote)}</div>` : ''}
             ${serverMode && editor.bills?.length && !editor.billPending ? `<div>${button('Read attached bill', 'read-attached', 'scan')}</div>` : ''}
+            ${evidencePrompt()}
           </div>
         </div></fieldset>
         <fieldset class="form-section"><legend>Products and services</legend>
@@ -571,7 +613,7 @@ function applyBillSuggestions(draft, result) {
     defaultPurchaseDates.delete(draft);
   }
   const [first] = draft.items;
-  const untouched = draft.items.length === 1 && !first.name && first.quantity === '1' && !first.unit && !first.price && !first.photos.length;
+  const untouched = draft.items.length === 1 && !first.name && first.quantity === '1' && !first.unit && !first.price && !first.photos?.length;
   const suggestions = Array.isArray(result.items) ? result.items.filter((item) => item?.name?.trim()).slice(0, 150) : [];
   if (untouched && suggestions.length) {
     draft.items = suggestions.map(({ name, quantity, unit, price }) => ({
@@ -582,6 +624,15 @@ function applyBillSuggestions(draft, result) {
       photos: [],
     }));
   }
+  const kinds = new Map(suggestions.filter((item) => ['product', 'service'].includes(item.kind))
+    .map((item) => [item.name.trim().toLowerCase(), item.kind]));
+  for (const item of draft.items) {
+    const kind = kinds.get(item.name.trim().toLowerCase());
+    if (kind) item.kind = kind;
+  }
+  const hasSuggestedProduct = draft.items.some((item) =>
+    kinds.get(item.name.trim().toLowerCase()) === 'product' && missingProductPhoto(item));
+  draft.evidencePrompt = !draft.skippedProductPhotos && hasSuggestedProduct ? 'products' : '';
   const warnings = Array.isArray(result.warnings) ? result.warnings.filter((warning) => typeof warning === 'string') : [];
   if (!untouched && suggestions.length) warnings.push('The item rows you already entered were kept.');
   return ['Bill recognized. Review the suggested details before saving.', ...warnings].join(' ');
@@ -853,10 +904,46 @@ document.addEventListener('click', (event) => {
     case 'remove-item': captureEditor(); editor.items.splice(Number(argument), 1); showEditor(); break;
     case 'add-payment':
       captureEditor();
-      editor.payments.push({ amount: '', date: editor.date, method: '', reference: '', receipts: [] });
+      editor.payments.push(blankPayment());
       showEditor();
       dialog.querySelector(`[data-payment="${editor.payments.length - 1}"] input`).focus();
       break;
+    case 'without-bill':
+      captureEditor();
+      editor.evidencePrompt = 'without-bill';
+      showEditor();
+      dialog.querySelector('#evidence-prompt button')?.focus();
+      break;
+    case 'evidence-skip': {
+      captureEditor();
+      const forProducts = editor.evidencePrompt === 'products';
+      if (forProducts) editor.skippedProductPhotos = true;
+      editor.evidencePrompt = '';
+      showEditor();
+      dialog.querySelector(forProducts ? '[data-attachments="bills"]' : '[data-action="without-bill"]')?.focus();
+      break;
+    }
+    case 'evidence-photo': {
+      const index = editor.items.findIndex(editor.evidencePrompt === 'products'
+        ? missingProductPhoto : (item) => item.kind !== 'service');
+      if (index >= 0) focusAttachment(`items.${index}.photos`);
+      else {
+        captureEditor();
+        editor.items.push({ name: '', quantity: '1', photos: [] });
+        showEditor();
+        focusAttachment(`items.${editor.items.length - 1}.photos`);
+      }
+      break;
+    }
+    case 'evidence-payment': {
+      if (!editor.payments.length) {
+        captureEditor();
+        editor.payments.push(blankPayment());
+        showEditor();
+      }
+      focusAttachment('payments.0.receipts');
+      break;
+    }
     case 'remove-payment': captureEditor(); editor.payments.splice(Number(argument), 1); showEditor(); break;
     case 'scan-payment': scanPayment(Number(argument), target); break;
     case 'read-attached': reviewBillFiles(editor.bills, false); break;

@@ -28,6 +28,8 @@ Browser-based reading requires no API key. For optional OpenAI analysis on a loc
 
 With OpenAI analysis enabled, new bill uploads are sent to the OpenAI API for classification and extraction. For payment receipts, select **Read receipt with OpenAI** on a payment row after attaching the files.
 
+After reading a bill with physical items, Billroom offers an optional product photo step. Choose **Skip** to continue immediately. Ride, courier, and other service rows bypass that prompt. For an undocumented purchase, choose **No bill available** to add a product photo or proof of payment, or skip both.
+
 ## Move records from the browser-only version
 
 Open the original `index.html` directly in the browser where you created the records. Select your profile at the bottom of the sidebar and choose **Download browser backup**. Then open the server URL, sign in, and choose **Import browser backup** in **Account settings**. Imported records show your signed-in account as the uploader. The built-in demo records are excluded.

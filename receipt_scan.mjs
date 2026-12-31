@@ -70,7 +70,7 @@ function billReference(lines, documentLabels) {
 
 function serviceDetails(lines, total, bookingReference) {
   const text = lines.join('\n');
-  const ride = /\b(?:ride|trip|taxi|auto rickshaw|cab fare|rapido)\b/i.test(text);
+  const ride = /\b(?:ride|trip|taxi|auto rickshaw|cab fare|rapido|uber)\b/i.test(text);
   const delivery = /\b(?:courier|logistics|consignment|shipment|delivery (?:service|invoice)|moving service|porter|waybill|awb)\b/i.test(text);
   if (!total || (!ride && !delivery)) return null;
   const hasServiceCharge = lines.some((line) => /\b(?:ride fare|trip fare|base fare|fare breakdown|delivery fee|delivery charge|transport(?:ation)? charge|freight charge|service description)\b/i.test(line));
@@ -78,7 +78,14 @@ function serviceDetails(lines, total, bookingReference) {
   if (!bookingReference && !heading.test(text)) return null;
   const serviceLine = lines.find((line) => /^(?:service description|service type|ride type|vehicle type)\s*:/i.test(line));
   const description = serviceLine ? displayText(serviceLine.replace(/^[^:]+:\s*/, '')) : '';
-  return { name: description || (ride ? 'Ride service' : 'Delivery service'), quantity: bookingReference ? '1' : '', unit: '', price: '' };
+  return { name: description || (ride ? 'Ride service' : 'Delivery service'), quantity: bookingReference ? '1' : '', unit: '', price: '', kind: 'service' };
+}
+
+function itemKind(name, serviceDocument) {
+  if (serviceDocument || /\b(?:consultation|installation|labou?r|subscription|diagnostic fee|service fee|repair service|delivery service|courier service|ride service|transportation service)\b/i.test(name)) {
+    return 'service';
+  }
+  return 'product';
 }
 
 function tableColumns(line) {
@@ -201,7 +208,13 @@ export function parseReceiptText(text) {
   }
   if (!items.length) warnings.push('No items or services could be read confidently. Add them before saving.');
   else if (items.some((item) => !item.quantity)) warnings.push('Some quantities were unclear. Check the item rows.');
-  return { classification: 'receipt', shop: displayText(shop), date, reference, total: foreignCurrency ? '' : printedTotal, items, warnings };
+  const serviceDocument = Boolean(service && !hasTable) ||
+    /\b(?:ride receipt|trip receipt|delivery invoice|transport invoice|service invoice)\b/i.test(lines.slice(0, 8).join(' '));
+  return {
+    classification: 'receipt', shop: displayText(shop), date, reference, total: foreignCurrency ? '' : printedTotal,
+    items: items.map((item) => ({ ...item, kind: item.kind || itemKind(item.name, serviceDocument) })),
+    warnings,
+  };
 }
 
 function loadOcrScript() {

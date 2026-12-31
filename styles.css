@@ -160,6 +160,9 @@ input[type="file"]::file-selector-button { margin-right: 7px; border: 0; border-
 .file-chip svg { width: 13px; height: 13px; }
 .file-chip.remove-file { color: #9b3634; }
 .notice { padding: 10px 12px; border: 1px solid #ead6b7; border-radius: 7px; background: #fff7e8; color: #77511c; font-size: 13px; line-height: 1.45; }
+.evidence-prompt { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid #dce5fb; border-radius: 8px; background: #f6f8ff; font-size: 13px; }
+.evidence-prompt p { color: var(--muted); font-weight: 400; }
+.evidence-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 4px; }
 .dropzone { display: grid; justify-items: center; padding: 25px 14px; border: 2px dashed #cbd5ef; border-radius: 10px; text-align: center; background: #f7f9ff; }
 .dropzone.dragging { border-color: var(--primary); background: #e9efff; }
 .dropzone strong { margin: 8px 0 4px; }

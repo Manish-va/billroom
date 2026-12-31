@@ -438,6 +438,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
                     "quantity": decimal(item.get("quantity", ""), "0.001", required=not draft),
                     "unit": text(item.get("unit", "")),
                     "price": decimal(item.get("price", "")),
+                    "kind": item["kind"] if item.get("kind") in ("product", "service") else "unknown",
                     "photos": attachments(item.get("photos", [])),
                 } for item in items],
                 "payments": [{
