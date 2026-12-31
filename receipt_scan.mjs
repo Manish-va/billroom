@@ -12,6 +12,10 @@ const amountToken = /(?:₹\s*|\b(?:INR|Rs)\.?\s*)?(-?\d[\d,]*(?:\.\d{1,2})?)\s*
 const unitPattern = 'pcs?|pieces?|ea|nos?|packs?|box(?:es)?|bags?|kg|gm?|g|lit(?:re|er)s?|ml|ltr|l|sets?|units?';
 const numeric = '[\\d,]+(?:\\.\\d+)?';
 
+function displayText(value) {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 function number(value) {
   const text = String(value).trim().replace(/,/g, '');
   if (!/^\d+(?:\.\d+)?$/.test(text)) return '';
@@ -72,8 +76,8 @@ function serviceDetails(lines, total, bookingReference) {
   const hasServiceCharge = lines.some((line) => /\b(?:ride fare|trip fare|base fare|fare breakdown|delivery fee|delivery charge|transport(?:ation)? charge|freight charge|service description)\b/i.test(line));
   if (!hasServiceCharge && !(bookingReference && /\b(?:ride receipt|trip receipt|service invoice|delivery invoice)\b/i.test(text))) return null;
   if (!bookingReference && !heading.test(text)) return null;
-  const description = lines.find((line) => /^(?:service description|service type|ride type|vehicle type)\s*:/i.test(line))
-    ?.replace(/^[^:]+:\s*/, '').trim();
+  const serviceLine = lines.find((line) => /^(?:service description|service type|ride type|vehicle type)\s*:/i.test(line));
+  const description = serviceLine ? displayText(serviceLine.replace(/^[^:]+:\s*/, '')) : '';
   return { name: description || (ride ? 'Ride service' : 'Delivery service'), quantity: bookingReference ? '1' : '', unit: '', price: '' };
 }
 
@@ -149,7 +153,7 @@ function receiptItems(lines) {
       item = { name: line.replace(amountToken, ''), quantity: '', unit: '', price: '' };
     }
     if (!item) continue;
-    item.name = item.name.trim().replace(/^[*#]\s*/, '');
+    item.name = displayText(item.name.replace(/^[*#]\s*/, ''));
     if (!/[a-z]{2}/i.test(item.name) || item.name.length > 160) continue;
     rows.push(item);
     if (rows.length >= 150) break;
@@ -197,7 +201,7 @@ export function parseReceiptText(text) {
   }
   if (!items.length) warnings.push('No items or services could be read confidently. Add them before saving.');
   else if (items.some((item) => !item.quantity)) warnings.push('Some quantities were unclear. Check the item rows.');
-  return { classification: 'receipt', shop, date, reference, total: foreignCurrency ? '' : printedTotal, items, warnings };
+  return { classification: 'receipt', shop: displayText(shop), date, reference, total: foreignCurrency ? '' : printedTotal, items, warnings };
 }
 
 function loadOcrScript() {
@@ -233,7 +237,7 @@ function pdfLines(items) {
     }
     const x = item.transform[4];
     const gap = x - lastEnd;
-    const separator = gap > Math.max(6, Math.abs(item.transform[0]) * 0.6) ? '\t' : ' ';
+    const separator = gap > Math.max(8, Math.abs(item.transform[0]) * 0.85) ? '\t' : ' ';
     line += (line ? separator : '') + item.str.trim();
     lastEnd = x + item.width;
     lastY = y;
