@@ -300,6 +300,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
             "purchases": [record_json(row) for row in records if not row["draft"]],
             "drafts": [record_json(row) for row in records if row["draft"]],
             "scanner": bool(os.environ.get("OPENAI_API_KEY")),
+            "release": os.environ.get("RENDER_GIT_COMMIT"),
         })
 
     def create_transfer(self, db, body):
