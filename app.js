@@ -70,6 +70,7 @@ let authFirst = false;
 let setupRequired = false;
 let transfer;
 const defaultPurchaseDates = new WeakSet();
+const confirmedPayments = new WeakSet();
 
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
@@ -769,7 +770,7 @@ function addPaymentReceipts(index, files) {
   if (!files.length) return;
   const payment = editor.payments[index];
   payment.receipts = [...(payment.receipts || []), ...files];
-  if (!Number(payment.amount) || payment.reviewRequired) {
+  if (!confirmedPayments.has(payment) || payment.reviewRequired) {
     payment.reviewRequired = true;
     payment.receiptStatus = '';
   }
@@ -785,7 +786,7 @@ async function scanPayment(index, receipts = editor.payments[index].receipts) {
   const draft = editor;
   const payment = draft.payments[index];
   if (payment.scanPending || !receipts?.length) return;
-  const recorded = Number(payment.amount) > 0 && !payment.reviewRequired;
+  const recorded = confirmedPayments.has(payment) && Number(payment.amount) > 0 && !payment.reviewRequired;
   payment.scanPending = true;
   payment.scanNote = 'Checking the payment receipt…';
   if (!recorded) payment.reviewRequired = true;
@@ -836,6 +837,7 @@ function confirmPayment(index) {
     return;
   }
   payment.reviewRequired = false;
+  confirmedPayments.add(payment);
   payment.scanNote = 'Payment confirmed.';
   if (editor.paymentOverride === 'unpaid') editor.paymentOverride = '';
   showEditor();
@@ -863,6 +865,8 @@ function showDetail(id) {
 function openEditor(id, focusPayments = false) {
   const purchase = [...state.purchases, ...state.drafts].find((entry) => entry.id === id);
   editor = purchase ? structuredClone(purchase) : blankPurchase();
+  editor.payments.filter((payment) => Number(payment.amount) > 0 && !payment.reviewRequired)
+    .forEach((payment) => confirmedPayments.add(payment));
   editorTab = focusPayments ? 'payments' : 'details';
   showEditor();
 }
