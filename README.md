@@ -32,7 +32,7 @@ Browser-based reading requires no API key. For optional OpenAI analysis on a loc
 
 With OpenAI analysis enabled, Billroom sends selected bills and payment receipts to OpenAI for classification and extraction.
 
-**Add purchase** starts with **Upload a bill** or **Enter manually**. Both lead to editable Details, Items, and Payment sections. Payment proof is optional. A screenshot or PDF can be uploaded directly or sent by QR. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Check the amount and choose **Confirm payment** to include it in the balance. You can also **Mark as paid** without a receipt or return to the status calculated from recorded payments.
+**Add purchase** starts with **Upload a bill** or **Enter manually**. Both lead to editable Details, Items, and Payment sections. Attach an optional payment screenshot or PDF on **Details**, or use the QR option on **Payment**. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Billroom compares the payment amount to the bill total minus other recorded payments, including any partial payments. Choose **Confirm payment** to record the amount. An overpayment asks for separate confirmation. You can also **Mark as paid** without a receipt or return to the status calculated from recorded payments.
 
 After reading a bill with physical items, Billroom offers an optional product photo step. Choose **Skip** to continue immediately. Ride, courier, and other service rows bypass that prompt. For an undocumented purchase, choose **No bill available** to add a product photo or proof of payment, or skip both.
 

@@ -418,7 +418,6 @@ function evidencePrompt() {
       <strong>${esc(title)}</strong><p>${esc(description)}</p>
       <div class="evidence-actions">
         ${needsPhoto ? button('Add product photos', 'evidence-photo', 'plus') : ''}
-        ${needsPayment ? button('Add payment receipt', 'evidence-payment', 'card') : ''}
         ${button('Skip', 'evidence-skip', null, 'text-button')}
       </div>
     </section>`;
@@ -438,6 +437,29 @@ function focusAttachment(path) {
 
 function blankPayment() {
   return { amount: '', date: editor.date, method: '', reference: '', receipts: [] };
+}
+
+function comparePayment(purchase, payment) {
+  if (payment.scanPending) return { message: 'Checking the payment receipt…' };
+  if (['failed', 'pending', 'not_payment'].includes(payment.receiptStatus)) {
+    return { message: 'Use a receipt for a completed payment to check the match.' };
+  }
+  if (purchase.total == null || purchase.total === '' || !Number.isFinite(Number(purchase.total))) {
+    return { message: 'Enter the bill total to check the payment match.' };
+  }
+  const amount = Math.round(Number(payment.amount) * 100);
+  if (!Number.isFinite(amount) || amount <= 0) return { message: 'Enter the payment amount to check the match.' };
+
+  const otherPayments = paidOn({ payments: purchase.payments.filter((other) => other !== payment) });
+  const remaining = Math.max(0, Math.round(Number(purchase.total) * 100) - Math.round(otherPayments * 100));
+  const difference = remaining - amount;
+  if (difference > 0) return { message: `Partial payment. ${money(difference / 100)} would remain due.` };
+  if (difference < 0) return { message: `Payment exceeds the balance due by ${money(-difference / 100)}.`, over: true };
+  return { message: 'Payment matches the balance due.' };
+}
+
+function paymentMatchLine(payment, index) {
+  return `<p class="section-note" data-payment-match="${index}" role="status">${esc(comparePayment(editor, payment).message)}</p>`;
 }
 
 function itemFields(item, index) {
@@ -466,6 +488,7 @@ function paymentFields(payment, index) {
       <label class="field">Payment method<select name="method">${methods.map((method) => `<option value="${esc(method)}" ${method === (payment.method || '') ? 'selected' : ''}>${esc(method || 'Select a method')}</option>`).join('')}</select></label>
       ${field('Transaction reference', 'reference', payment.reference)}
       <div class="field full">${fileField('Payment receipt or screenshot', `payments.${index}.receipts`, payment.receipts)}</div>
+      <div class="field full">${paymentMatchLine(payment, index)}</div>
       ${payment.scanNote || payment.reviewRequired ? `<div class="notice field full" role="status">${esc(payment.scanNote ||
         (blocked ? 'This proof did not show a completed payment. Add a successful receipt or record a separate payment.' :
           'Check the amount and confirm this payment to update the balance.'))}</div>` : ''}
@@ -535,6 +558,16 @@ function showEditor() {
             ${serverMode && editor.bills?.length && !editor.billPending ? `<div>${button('Read attached bill', 'read-attached', 'scan')}</div>` : ''}
             ${evidencePrompt()}
           </div>
+          <div class="field full">
+            <label class="field">Payment receipt or screenshot <span class="hint">Optional${scanner ? ' · Read with OpenAI' : ''}</span>
+              <input id="details-payment-files" type="file" accept="image/*,application/pdf" multiple ${editor.payments.some((payment) => payment.scanPending) ? 'disabled' : ''}>
+            </label>
+            ${editor.payments.map((payment, index) => payment.receipts?.length ? `<div>
+              ${attachmentList(payment.receipts, `payments.${index}.receipts`, true)}
+              ${paymentMatchLine(payment, index)}
+            </div>` : '').join('')}
+            ${editor.payments.some((payment) => payment.receipts?.length) ? `<div>${button('Review payment', 'editor-tab:payments', null, 'text-button')}</div>` : ''}
+          </div>
         </div></fieldset>
         <fieldset class="form-section" id="editor-items" data-editor-section="items"><legend>Products and services</legend>
           <datalist id="product-names">${[...names].map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
@@ -582,6 +615,10 @@ function refreshPaymentSummary() {
   if (!summary) return;
   dialog.querySelector('#editor-payment-pill').innerHTML = pill(paymentStatus(editor));
   summary.innerHTML = paymentSummary();
+  dialog.querySelectorAll('[data-payment-match]').forEach((line) => {
+    const { message } = comparePayment(editor, editor.payments[Number(line.dataset.paymentMatch)]);
+    if (line.textContent !== message) line.textContent = message;
+  });
 }
 
 function updateDuplicateWarning() {
@@ -904,6 +941,8 @@ function confirmPayment(index) {
     notify('A payment with this transaction reference is already recorded.');
     return;
   }
+  const match = comparePayment(editor, payment);
+  if (match.over && !window.confirm(`${match.message} Confirm this overpayment?`)) return;
   payment.reviewRequired = false;
   confirmedPayments.add(payment);
   payment.scanNote = 'Payment confirmed.';
@@ -1286,6 +1325,20 @@ document.addEventListener('change', (event) => {
   }
   if (input.id === 'scan-files') scanFiles(input.files);
   if (input.id === 'backup-import') importLocalRecords(input.files[0]);
+  if (input.id === 'details-payment-files') {
+    const files = usableFiles(input.files);
+    input.value = '';
+    if (!files.length) return;
+    captureEditor();
+    let index = editor.payments.findIndex((payment) =>
+      !payment.amount && !payment.method && !payment.reference && !payment.receipts?.length);
+    if (index < 0) {
+      index = editor.payments.length;
+      editor.payments.push({ ...blankPayment(), proofPlaceholder: true });
+    }
+    addPaymentReceipts(index, files);
+    return;
+  }
   if (input.dataset.attachments) {
     captureEditor();
     const path = input.dataset.attachments.split('.');
