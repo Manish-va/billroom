@@ -68,6 +68,7 @@ const selectedPurchases = new Set();
 let exporting = false;
 let toastTimer;
 let previewUrl;
+let convertedPreviewUrl;
 let previewReturn;
 const serverMode = location.protocol !== 'file:';
 let session;
@@ -91,6 +92,7 @@ let transfer;
 const defaultPurchaseDates = new WeakSet();
 const confirmedPayments = new WeakSet();
 const rejectedBillFiles = new WeakMap();
+const keepOriginalImages = new WeakSet();
 
 function workspaceHeaders(id = workspaceId) {
   return id ? { 'X-Billroom-Workspace': id } : {};
@@ -684,6 +686,7 @@ function showEditor() {
         ${Object.entries(editorTabs).map(([tab, label]) => `<button type="button" class="editor-tab" data-editor-tab="${tab}" data-action="editor-tab:${tab}" aria-controls="editor-${tab}" aria-pressed="${editorTab === tab}">${label}${tab === 'payments' ? ` <span id="editor-payment-pill">${pill(reimbursementLabel(editor))}</span>` : ''}</button>`).join('')}
       </div>
       <div class="dialog-body">
+        <label class="attachment-option"><input id="editor-keep-original" type="checkbox" ${keepOriginalImages.has(editor) ? 'checked' : ''}> Keep original images</label>
         ${billBatch ? `<div><p><strong>Bill ${billBatch.index + 1} of ${billBatch.groups.length}</strong></p>
           <p class="section-note">${esc(billBatch.groups[billBatch.index].map((file) => file.name).join(', '))}</p></div>` : ''}
         <fieldset class="form-section" id="editor-details" data-editor-section="details"><legend>Purchase details</legend>
@@ -787,6 +790,7 @@ function scanDialog() {
     <div class="dialog-body"><div class="dropzone" id="receipt-dropzone">
       ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : serverMode ? 'Billroom reads receipt photos and PDFs in your browser.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
       <div class="evidence-actions">${button('Choose files', 'select-receipt', 'upload', 'primary')}${serverMode ? button('Receive via QR', 'scan-by-phone', 'qr') : ''}</div><input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
+      <label class="attachment-option"><input id="scan-keep-original" type="checkbox"> Keep original images</label>
     </div></div>
     <div class="dialog-footer">${button('Try sample autofill', 'sample-scan', 'sparkle', 'push-left')}${button('Cancel', 'close')}</div>`);
   const dropzone = document.querySelector('#receipt-dropzone');
@@ -818,6 +822,18 @@ function usableFiles(files, imageOnly = false) {
     (!imageOnly && (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name)))));
   if (chosen.length !== supported.length) notify(imageOnly ? 'Choose an image for product photos.' : 'Choose image or PDF files.');
   return supported;
+}
+
+async function preparePickedImages(files, keepOriginal, container) {
+  if (keepOriginal || !files.some(BillroomImages.canOptimize)) return files;
+  container.inert = true;
+  container.setAttribute('aria-busy', 'true');
+  try {
+    return await BillroomImages.prepare(files, false);
+  } finally {
+    container.inert = false;
+    container.removeAttribute('aria-busy');
+  }
 }
 
 function abandonTransfer() {
@@ -857,7 +873,7 @@ async function pollTransfer(current) {
         return new File([bytes], name, { type });
       });
       backFromTransfer();
-      if (current.fromScanner) scanFiles(received);
+      if (current.fromScanner) scanFiles(received, true);
       else if (key === 'bills') reviewBillFiles(received);
       else if (key === 'receipts') addPaymentReceipts(Number(parts[1]), received);
       else {
@@ -919,15 +935,20 @@ async function copyTransfer() {
   }
 }
 
-function scanFiles(files) {
-  const bills = usableFiles(files);
+async function scanFiles(files, viaQR = false) {
+  const chosen = usableFiles(files);
+  if (!chosen.length) return;
+  if (chosen.length > 20) {
+    notify('Choose up to 20 files at a time.');
+    return;
+  }
+  const dropzone = dialog.querySelector('#receipt-dropzone');
+  const keepOriginal = dialog.querySelector('#scan-keep-original')?.checked;
+  const bills = viaQR ? chosen : await preparePickedImages(chosen, keepOriginal, dropzone);
+  if (!dialog.open || (!viaQR && !dropzone.isConnected)) return;
   if (!bills.length) return;
   if (bills.length === 1) {
     openBillScan(bills);
-    return;
-  }
-  if (bills.length > 20) {
-    notify('Choose up to 20 files at a time.');
     return;
   }
   billBatch = { files: bills };
@@ -1263,7 +1284,9 @@ function resolvePath(obj, path) {
 
 function clearPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
+  if (convertedPreviewUrl) URL.revokeObjectURL(convertedPreviewUrl);
   previewUrl = undefined;
+  convertedPreviewUrl = undefined;
   previewReturn = undefined;
 }
 
@@ -1301,15 +1324,35 @@ async function showPreview(path, trigger) {
     dialog.scrollTop = scrollTop;
     dialog.querySelector(`[data-action="preview:${path}"]`)?.focus({ preventScroll: true });
   };
-  showDialog(file.name, '', `<div class="dialog-body">${isImage ? `<img class="preview-image" alt="${esc(file.name)}"><p class="notice" id="preview-error" role="status" hidden>Your browser could not display this image. You can download the original file below.</p>` : `<iframe class="preview-frame" title="PDF attachment" src="${previewUrl}"></iframe>`}</div>
-    <div class="dialog-footer">${button('Back', 'return-preview', null, 'push-left')}<a class="button" href="${previewUrl}" download="${esc(file.name)}">${icon('download')} Download</a></div>`);
+  showDialog(file.name, '', `<div class="dialog-body">${isImage ? `<img class="preview-image" alt="${esc(file.name)}"><p class="notice" id="preview-error" role="status" hidden>Your browser could not display this image. You can download the attachment below.</p>` : `<iframe class="preview-frame" title="PDF attachment" src="${previewUrl}"></iframe>`}</div>
+    <div class="dialog-footer">${button('Back', 'return-preview', null, 'push-left')}
+      ${isImage ? '' : `<a class="button" href="${previewUrl}" target="_blank" rel="noopener">Open PDF</a>`}
+      <a class="button" href="${previewUrl}" download="${esc(file.name)}">${icon('download')} Download</a></div>`);
   if (isImage) {
     const image = dialog.querySelector('.preview-image');
     const error = dialog.querySelector('#preview-error');
-    image.addEventListener('error', () => {
+    image.addEventListener('error', async () => {
+      if (!convertedPreviewUrl && serverMode && ['image/heic', 'image/heif', 'image/tiff'].includes(file.type)) {
+        try {
+          const response = await fetch('/api/preview-image', {
+            method: 'POST',
+            headers: { ...workspaceHeaders(), 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
+            body: JSON.stringify(await encodeFile(blob)),
+          });
+          if (response.ok) {
+            const converted = await response.blob();
+            if (!image.isConnected || !dialog.open) return;
+            convertedPreviewUrl = URL.createObjectURL(converted);
+            image.src = convertedPreviewUrl;
+            return;
+          }
+        } catch {
+          // Show the download option if conversion fails.
+        }
+      }
       image.hidden = true;
       error.hidden = false;
-    }, { once: true });
+    });
     image.src = previewUrl;
   }
 }
@@ -1750,7 +1793,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
-document.addEventListener('change', (event) => {
+document.addEventListener('change', async (event) => {
   const input = event.target;
   if (input.id === 'status-filter') {
     statusFilter = input.value;
@@ -1773,35 +1816,47 @@ document.addEventListener('change', (event) => {
     else selectedPurchases.delete(input.dataset.selectPurchase);
     syncPurchaseSelection();
   }
+  if (input.id === 'editor-keep-original') {
+    if (input.checked) keepOriginalImages.add(editor);
+    else keepOriginalImages.delete(editor);
+  }
   if (input.id === 'scan-files') scanFiles(input.files);
   if (input.id === 'backup-import') importLocalRecords(input.files[0]);
-  if (input.id === 'details-payment-files') {
-    const files = usableFiles(input.files);
-    input.value = '';
-    if (!files.length) return;
-    captureEditor();
-    let index = editor.payments.findIndex((payment) =>
-      !payment.amount && !payment.method && !payment.reference && !payment.receipts?.length);
-    if (index < 0) {
-      index = editor.payments.length;
-      editor.payments.push({ ...blankPayment(), proofPlaceholder: true });
-    }
-    addPaymentReceipts(index, files);
-    return;
-  }
-  if (input.dataset.attachments) {
-    captureEditor();
-    const path = input.dataset.attachments.split('.');
+  if (input.dataset.attachments || input.id === 'details-payment-files') {
+    const draft = editor;
+    const form = input.form;
+    const path = (input.dataset.attachments || 'receipts').split('.');
     const key = path.pop();
-    const files = usableFiles(input.files, key === 'photos');
+    const chosen = usableFiles(input.files, key === 'photos');
+    input.value = '';
+    if (!chosen.length) return;
+    captureEditor();
+    let files = await preparePickedImages(chosen, keepOriginalImages.has(draft), form);
+    if (!dialog.open || editor !== draft) return;
+    if (!form.isConnected) {
+      notify('The purchase form updated. Choose your files again.');
+      return;
+    }
     if (key === 'bills' && serverMode) {
-      input.value = '';
       reviewBillFiles(files);
       return;
     }
+    if (serverMode) {
+      files = files.filter((file) => file.size && file.size <= 8 * 1024 * 1024);
+      if (files.length < chosen.length) notify('Each attachment must be between 1 byte and 8 MB after photo optimization.');
+      if (!files.length) return;
+    }
     if (key === 'receipts') {
-      input.value = '';
-      addPaymentReceipts(Number(path[1]), files);
+      let index = Number(path[1]);
+      if (input.id === 'details-payment-files') {
+        index = editor.payments.findIndex((payment) =>
+          !payment.amount && !payment.method && !payment.reference && !payment.receipts?.length);
+        if (index < 0) {
+          index = editor.payments.length;
+          editor.payments.push({ ...blankPayment(), proofPlaceholder: true });
+        }
+      }
+      addPaymentReceipts(index, files);
       return;
     }
     const owner = path.length ? resolvePath(editor, path.join('.')) : editor;

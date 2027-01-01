@@ -35,6 +35,7 @@ for dependency_folder in ("deps", "cloud-deps", "export-deps"):
         sys.path.insert(0, str(local_dependencies))
 STATIC = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/styles.css": ("styles.css", "text/css"), "/app.js": ("app.js", "text/javascript"),
+          "/attachment-images.js": ("attachment-images.js", "text/javascript"),
           "/receive.js": ("receive.js", "text/javascript"),
           "/receipt_scan.mjs": ("receipt_scan.mjs", "text/javascript")}
 RECEIPT_ASSETS = ROOT / "receipt-assets"
@@ -53,6 +54,7 @@ TRANSFER_LABELS = {"bill": "Bill images or PDFs", "product": "Product photos",
 AUTH_SLOTS = BoundedSemaphore(3)
 RESET_MAIL_SLOTS = BoundedSemaphore(3)
 EXPORT_SLOT = BoundedSemaphore(1)
+IMAGE_PREVIEW_SLOT = BoundedSemaphore(1)
 FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif",
               "image/avif", "image/heic", "image/heif", "image/bmp", "image/tiff"}
 SAFE_ID = re.compile(r"[-a-zA-Z0-9_]{1,80}\Z")
@@ -741,6 +743,38 @@ class BillroomHandler(BaseHTTPRequestHandler):
             EXPORT_SLOT.release()
         self.respond(200, content, mime, (("Content-Disposition", f'attachment; filename="{filename}"'),))
 
+    def preview_image(self, body):
+        _, mime, blob = decode_file(body)
+        if mime not in {"image/heic", "image/heif", "image/tiff"}:
+            raise Problem(400, "This image type does not need a converted preview.")
+        if not IMAGE_PREVIEW_SLOT.acquire(blocking=False):
+            raise Problem(429, "Another image preview is being prepared. Try again in a moment.")
+        try:
+            from PIL import Image, ImageOps
+            from pillow_heif import register_heif_opener
+
+            register_heif_opener()
+            try:
+                with Image.open(io.BytesIO(blob), formats=["HEIF", "TIFF"]) as source:
+                    if source.width * source.height > 40_000_000:
+                        raise Problem(400, "This image is too large to preview.")
+                    image = ImageOps.exif_transpose(source)
+                    image.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
+                    if "A" in image.getbands() or "transparency" in image.info:
+                        alpha = image.convert("RGBA")
+                        background = Image.new("RGB", image.size, "white")
+                        background.paste(alpha, mask=alpha.getchannel("A"))
+                        image = background
+                    output = io.BytesIO()
+                    image.convert("RGB").save(output, format="JPEG", quality=92)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                raise Problem(400, "This image could not be previewed.") from None
+        except ImportError:
+            raise Problem(503, "Image preview conversion is unavailable.") from None
+        finally:
+            IMAGE_PREVIEW_SLOT.release()
+        self.respond(200, output.getvalue(), "image/jpeg")
+
     def handle_route(self, method):
         host = self.headers.get("Host", "").lower()
         if host not in self.server.allowed_hosts:
@@ -749,7 +783,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/health" and not self.server.upload_only:
             return self.json_response(200, {"ok": True})
         guest_page = path.startswith("/receive/")
-        guest_assets = {"/styles.css", "/receive.js"}
+        guest_assets = {"/styles.css", "/receive.js", "/attachment-images.js"}
         guest_api = path.startswith("/api/receive/")
         if self.server.upload_only and not (guest_page or path in guest_assets or guest_api):
             raise Problem(404, "This address is for receipt uploads.")
@@ -850,6 +884,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 return self.delete_record(db, user, body)
             if method == "POST" and path == "/api/export":
                 return self.export_purchases(db, user, body)
+            if method == "POST" and path == "/api/preview-image":
+                return self.preview_image(body)
             if method == "POST" and path == "/api/profile":
                 name = text(body.get("name", ""), 80)
                 if not name:

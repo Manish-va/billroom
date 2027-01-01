@@ -8,6 +8,7 @@ const error = document.querySelector('#receive-error');
 const submit = document.querySelector('#receive-submit');
 const selection = document.querySelector('#receive-list');
 const filesInput = document.querySelector('#receive-files');
+const keepOriginal = document.querySelector('#receive-original');
 let selected = [];
 
 async function request(data) {
@@ -60,8 +61,7 @@ function addFiles(event) {
   const next = [...selected, ...incoming];
   error.hidden = false;
   if (next.length > 5) error.textContent = 'Choose up to 5 files.';
-  else if (next.some((file) => !file.size || file.size > 8 * 1024 * 1024)) error.textContent = 'Each file must be between 1 byte and 8 MB.';
-  else if (next.reduce((sum, file) => sum + file.size, 0) > 24 * 1024 * 1024) error.textContent = 'A batch can contain up to 24 MB of files.';
+  else if (next.some((file) => !file.size)) error.textContent = 'Empty files cannot be sent.';
   else {
     error.hidden = true;
     selected = next;
@@ -74,12 +74,20 @@ document.querySelector('#receive-camera').addEventListener('change', addFiles);
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!selected.length) return;
+  const keep = keepOriginal.checked;
   const controls = form.querySelectorAll('input, button');
   controls.forEach((control) => { control.disabled = true; });
   status.textContent = 'Sending your files…';
   error.hidden = true;
   try {
-    const { received } = await request({ files: await Promise.all(selected.map(encode)) });
+    const prepared = await BillroomImages.prepare(selected, keep);
+    if (prepared.some((file) => file.size > 8 * 1024 * 1024)) {
+      throw new Error('Each file must be 8 MB or smaller after any photo optimization.');
+    }
+    if (prepared.reduce((sum, file) => sum + file.size, 0) > 24 * 1024 * 1024) {
+      throw new Error('A batch can contain up to 24 MB of files after any photo optimization.');
+    }
+    const { received } = await request({ files: await Promise.all(prepared.map(encode)) });
     status.textContent = received === 1
       ? 'File sent. You can return to the device that displayed the QR code.'
       : received + ' files sent. You can return to the device that displayed the QR code.';

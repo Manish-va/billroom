@@ -40,6 +40,8 @@ For a phone on the same trusted Wi-Fi, run `ipconfig`, find the IPv4 address of 
 
 Billroom checks new bill attachments from the file picker, the receipt scanner, and QR uploads. Clear English photos and PDFs of shop receipts, online order invoices, and ride or delivery bills can fill the purchase form using browser-based text recognition. Billroom shows missing merchant names and purchase dates as **Unknown**. You can save the bill with those fields blank and edit them later. Billroom returns a message when it cannot recognize a purchase bill. Product photos, payment receipts, and manual purchases follow their own workflows.
 
+Billroom optimizes large JPEG, PNG, and BMP images when the browser can produce a smaller copy. This applies to bill photos, product photos, payment screenshots, and QR uploads. Check **Keep original images** before selecting files on the desktop, or before sending them from the QR upload page. PDFs are kept as uploaded. Use **View** to open an attachment, and **Open PDF** to view a PDF in its own tab. The 8 MB per-file limit applies after any image optimization.
+
 Browser-based reading requires no API key. For optional OpenAI analysis on a local server, set `OPENAI_API_KEY` in `.env` and restart Billroom. For the hosted site, set it under the Render service's **Environment** settings and redeploy. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to select another model with image, PDF, and structured-output support.
 
 With OpenAI analysis enabled, Billroom sends selected bills and payment receipts to OpenAI for classification and extraction.
