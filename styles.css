@@ -94,7 +94,7 @@ h1 { font-size: clamp(27px, 2.6vw, 34px); line-height: 1.15; letter-spacing: -.0
 .art-bubble { position: absolute; display: grid; place-items: center; top: 123px; left: 70%; width: 39px; height: 39px; border: 3px solid #ffe4d5; border-radius: 50%; color: #fff; background: #2d425c; box-shadow: 0 3px 9px #87543844; }
 .art-sparkle { position: absolute; top: 41px; left: 77%; color: #b76645; }
 .art-sparkle svg { width: 25px; height: 25px; }
-.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
 .metric { min-width: 0; display: flex; align-items: flex-start; gap: 11px; min-height: 100px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .tile { display: inline-grid; place-items: center; flex: 0 0 auto; width: 36px; height: 36px; border-radius: 8px; background: #eaf0ff; color: #3557bc; }
 .tile svg { width: 17px; height: 17px; }

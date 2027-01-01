@@ -251,19 +251,25 @@ function renderOverview() {
   const purchases = state.purchases;
   const pending = purchases.filter((purchase) => Number(balance(purchase)) > 0).length;
   const productCount = new Set(purchases.flatMap((purchase) => purchase.items.map((item) => item.name.trim().toLowerCase()))).size;
-  const amount = purchases.reduce((sum, purchase) => sum + Number(purchase.total || 0), 0);
+  const reimbursementTotals = { reimbursed: 0, not_reimbursed: 0 };
+  for (const purchase of purchases) {
+    reimbursementTotals[reimbursementStatus(purchase)] += Math.round(Number(purchase.total || 0) * 100);
+  }
+  const { reimbursed, not_reimbursed: notReimbursed } = reimbursementTotals;
   const metrics = [
     ['receipt', '', 'Total purchases', purchases.length, 'Saved purchase records'],
     ['box', 'purple', 'Products', productCount, 'Unique product names'],
-    ['rupee', 'green', 'Purchase value', money(amount), 'Total recorded value'],
     ['clock', 'amber', 'Payments due', pending, 'Purchases with a balance'],
+    ['rupee', '', 'Purchase value', money((reimbursed + notReimbursed) / 100), 'Total bill value'],
+    ['check', 'green', 'Reimbursed amount', money(reimbursed / 100)],
+    ['rupee', 'amber', 'Not reimbursed amount', money(notReimbursed / 100)],
   ];
   return `${heading('Overview', 'Manage your purchases, products, and payment records.', button('Add purchase', 'add', 'plus', 'primary'))}
     <section class="hero" aria-labelledby="scan-heading">
       <div class="hero-content"><span class="hero-label">${icon('sparkle')} Receipt scanner</span><h2 id="scan-heading">From receipt to record.</h2><p>Upload a bill and review the details before saving.</p>${button('Scan receipt', 'scan', 'scan', 'dark')}</div>
       <div class="hero-art" aria-hidden="true"><span class="art-orbit"></span><span class="art-card"></span><span class="paper"><b>RECEIPT</b><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i></span><span class="art-bubble">${icon('check')}</span><span class="art-sparkle">${icon('sparkle')}</span></div>
     </section>
-    <section class="metrics" aria-label="Workspace totals">${metrics.map(([glyph, color, label, value, note]) => `<article class="metric">${tile(glyph, color)}<div><div class="metric-label">${label}</div><strong class="metric-value">${value}</strong><small>${note}</small></div></article>`).join('')}</section>
+    <section class="metrics" aria-label="Workspace totals">${metrics.map(([glyph, color, label, value, note]) => `<article class="metric">${tile(glyph, color)}<div><div class="metric-label">${label}</div><strong class="metric-value">${value}</strong>${note ? `<small>${note}</small>` : ''}</div></article>`).join('')}</section>
     ${state.drafts.length ? `<section class="panel" style="margin-bottom: 16px"><div class="panel-header"><div><h2>Drafts</h2><p>Continue working on an unfinished purchase.</p></div><a class="button" href="#purchases">View drafts ${icon('arrow')}</a></div></section>` : ''}
     <section class="panel"><div class="panel-header"><div><h2>Recent purchases</h2><p>Your latest saved purchase records.</p></div><a class="button" href="#purchases">View all ${icon('arrow')}</a></div>
       ${purchaseTable(purchases.slice(0, 5))}
