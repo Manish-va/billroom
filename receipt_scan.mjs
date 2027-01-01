@@ -190,13 +190,15 @@ export function parseReceiptText(text) {
   const billSignals = [date, reference, printedTotal, hasTable, printedTax, items.length].filter(Boolean).length;
   if (nonPurchase.test(lines.slice(0, 8).join(' ')) &&
       !((hasTable || service) && items.length && printedTotal && /\b(?:tax invoice|sales invoice|ride receipt|trip receipt|delivery invoice)\b/i.test(content))) return unrelated;
-  if (!((hasHeading && billSignals >= 2) || (printedTotal && date && (items.length || (hasTable && printedTax))))) {
+  if (!((hasHeading && billSignals >= 2) || (printedTotal && (date || reference) && (items.length || (hasTable && printedTax))))) {
     return hasHeading && billSignals ? unreadable : unrelated;
   }
   const seller = lines.find((line) => /^(?:(?:sold|issued|billed|provided)\s+by|merchant|service provider)\s*:/i.test(line));
-  const shop = seller?.replace(/^[^:]+:\s*/, '') || lines.slice(0, 7).find(
+  const tableStart = lines.findIndex((line) => tableHeading.test(line));
+  const shop = seller?.replace(/^[^:]+:\s*/, '') || lines.slice(0, tableStart < 0 ? 7 : Math.min(7, tableStart)).find(
     (line) => !heading.test(line) && !detailsLine.test(line) && !summaryLine.test(line) &&
       !datePattern.test(line) && !/^\d|@|https?:|[|]{2}/i.test(line) &&
+      !items.some((item) => line.toLowerCase().startsWith(item.name.toLowerCase())) &&
       line.length <= 100 && /[a-z]{3}/i.test(line) && !tableHeading.test(line) &&
       !/^(?:order|ride|trip|booking|delivery|shipment|tracking|consignment)\s*(?:id|no\.?|number|#|ref)/i.test(line),
   ) || '';

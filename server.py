@@ -148,9 +148,9 @@ def decimal(value, minimum="0", required=False):
     return value
 
 
-def date_value(value, required=False):
+def date_value(value):
     value = text(value, 10)
-    if value or required:
+    if value:
         try:
             if date.fromisoformat(value).isoformat() != value:
                 raise ValueError
@@ -432,7 +432,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
 
             clean = {
                 "shop": text(record.get("shop", "")),
-                "date": date_value(record.get("date", ""), required=not draft),
+                "date": date_value(record.get("date", "")),
                 "reference": text(record.get("reference", "")),
                 "notes": text(record.get("notes", ""), 5000),
                 "total": decimal(record.get("total", "")),

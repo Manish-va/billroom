@@ -26,7 +26,7 @@ For a phone on the same trusted Wi-Fi, run `ipconfig`, find the IPv4 address of 
 
 ## Receipt autofill
 
-Billroom checks new bill attachments from the file picker, the receipt scanner, and QR uploads. Clear English photos and PDFs of shop receipts, online order invoices, and ride or delivery bills can fill the purchase form using browser-based text recognition. Billroom leaves unclear details blank and returns a message when it cannot recognize a purchase bill. The recognized fields are editable. Product photos, payment receipts, and manual purchases follow their own workflows.
+Billroom checks new bill attachments from the file picker, the receipt scanner, and QR uploads. Clear English photos and PDFs of shop receipts, online order invoices, and ride or delivery bills can fill the purchase form using browser-based text recognition. Billroom shows missing merchant names and purchase dates as **Unknown**. You can save the bill with those fields blank and edit them later. Billroom returns a message when it cannot recognize a purchase bill. Product photos, payment receipts, and manual purchases follow their own workflows.
 
 Browser-based reading requires no API key. For optional OpenAI analysis on a local server, set `OPENAI_API_KEY` in `.env` and restart Billroom. For the hosted site, set it under the Render service's **Environment** settings and redeploy. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to select another model with image, PDF, and structured-output support.
 

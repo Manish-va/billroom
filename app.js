@@ -31,7 +31,7 @@ const cross = (label, action, glyph = 'close') => `<button type="button" class="
 const tile = (glyph, color = '') => `<span class="tile ${color}">${icon(glyph)}</span>`;
 const moneyFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = (value) => value === '' || value == null ? '—' : moneyFormat.format(Number(value));
-const formatDate = (value) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`)) : '—';
+const formatDate = (value, empty = '—') => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`)) : empty;
 const today = () => new Date().toLocaleDateString('en-CA');
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const initials = (name) => name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase();
@@ -235,8 +235,8 @@ function purchaseRow(purchase, selectable) {
   const { id, shop, reference, date, addedBy, items, total, color } = purchase;
   return `<tr>
     ${selectable ? `<td class="purchase-select"><input type="checkbox" data-select-purchase="${esc(id)}" aria-label="${esc(`Select ${shop || 'purchase'} ${reference || date}`)}" ${selectedPurchases.has(id) ? 'checked' : ''}></td>` : ''}
-    <td><div class="name-cell">${tile('receipt', color)}<button type="button" class="row-link" data-action="purchase:${id}"><strong>${esc(shop || 'Untitled purchase')}</strong><small>${esc(reference || 'No bill number')}</small></button></div></td>
-    <td>${formatDate(date)}</td><td>${items.length} ${items.length === 1 ? 'item' : 'items'}</td>
+    <td><div class="name-cell">${tile('receipt', color)}<button type="button" class="row-link" data-action="purchase:${id}"><strong>${esc(shop || 'Unknown merchant')}</strong><small>${esc(reference || 'No bill number')}</small></button></div></td>
+    <td>${formatDate(date, 'Unknown')}</td><td>${items.length} ${items.length === 1 ? 'item' : 'items'}</td>
     <td><div class="person-cell"><span class="avatar" aria-hidden="true">${esc(initials(addedBy))}</span>${esc(addedBy)}</div></td>
     <td class="amount">${money(total)}</td><td>${pill(paymentStatus(purchase))}</td>
     <td>${cross(`View ${shop || 'purchase'} details`, `purchase:${id}`, 'right')}</td>
@@ -550,8 +550,11 @@ function showEditor() {
         <fieldset class="form-section" id="editor-details" data-editor-section="details"><legend>Purchase details</legend>
         ${editor.scan ? `<p class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</p>` : ''}
         <div class="notice" id="duplicate-message" hidden></div><div class="field-grid" id="purchase-fields">
-          ${field('Shop or provider', 'shop', editor.shop, 'placeholder="e.g. Croma"')}
-          ${field('Purchase date', 'date', editor.date, 'type="date" required')}
+          ${field('Shop or provider', 'shop', editor.shop, 'placeholder="Unknown"')}
+          <label class="field">Purchase date
+            <input name="date" type="date" value="${esc(editor.date)}" aria-describedby="purchase-date-unknown">
+            <span class="hint" id="purchase-date-unknown" ${editor.date ? 'hidden' : ''}>Unknown</span>
+          </label>
           ${field('Bill or booking reference', 'reference', editor.reference)}
           ${field('Bill total (₹)', 'total', editor.total, 'type="number" min="0" step="0.01"')}
           <details class="field full" ${editor.notes ? 'open' : ''}><summary>Notes</summary><textarea aria-label="Notes" name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></details>
@@ -863,7 +866,9 @@ function applyBillSuggestions(draft, result) {
   }
   if (!draft.total && /^\d{1,9}(?:\.\d{1,2})?$/.test(result.total)) draft.total = result.total;
   if (!draft.date || defaultPurchaseDates.has(draft)) {
-    draft.date = /^\d{4}-\d{2}-\d{2}$/.test(result.date) ? result.date : '';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(result.date) ? new Date(`${result.date}T00:00:00Z`) : null;
+    draft.date = date && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === result.date && date.getUTCFullYear() > 0
+      ? result.date : '';
     defaultPurchaseDates.delete(draft);
   }
   const [first] = draft.items;
@@ -1017,7 +1022,7 @@ function showDetail(id) {
   if (!purchase) return;
   editor = purchase;
   const detail = (label, value) => `<div><span>${label}</span><strong>${esc(value)}</strong></div>`;
-  showDialog(purchase.shop || 'Purchase details', `${purchase.reference || 'No bill number'} · ${formatDate(purchase.date)}`, `
+  showDialog(purchase.shop || 'Unknown merchant', `${purchase.reference || 'No bill number'} · ${formatDate(purchase.date, 'Unknown date')}`, `
     <div class="dialog-body">
       <div class="detail-grid">
         ${detail('Bill total', money(purchase.total))}${detail('Recorded payments', recordedAmount(purchase))}${detail('Balance', money(balance(purchase)))}
@@ -1436,7 +1441,10 @@ document.addEventListener('input', (event) => {
     renderPurchaseResults();
   }
   if (event.target.closest('#purchase-fields')) updateDuplicateWarning();
-  if (event.target.matches('#purchase-fields [name="date"]')) defaultPurchaseDates.delete(editor);
+  if (event.target.matches('#purchase-fields [name="date"]')) {
+    defaultPurchaseDates.delete(editor);
+    document.querySelector('#purchase-date-unknown').hidden = Boolean(event.target.value);
+  }
   if (event.target.matches('#purchase-fields [name="total"], [data-payment] [name="amount"]')) {
     captureEditor();
     refreshPaymentSummary();
