@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS workspace_members (
     user_id INTEGER NOT NULL REFERENCES users(id),
     PRIMARY KEY (workspace_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS workspace_migrations (
+    name TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS workspace_trash (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    purge_after INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS workspace_records (
     record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id)
@@ -71,6 +78,9 @@ def add_personal_workspace(db, user_id):
 def initialize_workspaces(db):
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM workspace_migrations WHERE name = 'initial-workspaces'").fetchone():
+            return
+        db.execute("INSERT INTO workspace_migrations VALUES ('initial-workspaces')")
         if db.execute("SELECT 1 FROM workspaces WHERE id = 'robotics'").fetchone():
             return
         legacy_users = db.execute("SELECT id, owner FROM users ORDER BY id").fetchall()
@@ -85,9 +95,35 @@ def initialize_workspaces(db):
 
 def memberships(db, user_id):
     return db.execute("""
-        SELECT workspaces.* FROM workspaces JOIN workspace_members ON workspace_id = workspaces.id
-        WHERE user_id = ? ORDER BY CASE workspaces.id WHEN 'robotics' THEN 0 ELSE 1 END, kind, name, workspaces.id
-    """, (user_id,)).fetchall()
+        SELECT workspaces.*, workspace_trash.purge_after FROM workspaces
+        JOIN workspace_members ON workspace_members.workspace_id = workspaces.id
+        LEFT JOIN workspace_trash ON workspace_trash.workspace_id = workspaces.id
+        WHERE user_id = ? AND (purge_after IS NULL OR (owner_id = ? AND purge_after > ?))
+        ORDER BY CASE workspaces.id WHEN 'robotics' THEN 0 ELSE 1 END, kind, name, workspaces.id
+    """, (user_id, user_id, int(time.time()))).fetchall()
+
+
+def purge_expired(db, now, cloud_storage):
+    expired = db.execute("SELECT workspace_id FROM workspace_trash WHERE purge_after <= ? LIMIT 10",
+                         (now,)).fetchall()
+    for row in expired:
+        workspace_id = row["workspace_id"]
+        if cloud_storage:
+            db.execute("""
+                INSERT INTO storage_cleanup (id)
+                SELECT attachments.id FROM attachments JOIN workspace_records
+                ON attachments.record_id = workspace_records.record_id WHERE workspace_id = ?
+                ON CONFLICT (id) DO NOTHING
+            """, (workspace_id,))
+        db.execute("DELETE FROM attachments WHERE record_id IN (SELECT record_id FROM workspace_records WHERE workspace_id = ?)",
+                   (workspace_id,))
+        db.execute("DELETE FROM records WHERE id IN (SELECT record_id FROM workspace_records WHERE workspace_id = ?)",
+                   (workspace_id,))
+        db.execute("DELETE FROM transfers WHERE token IN (SELECT token FROM workspace_transfers WHERE workspace_id = ?)",
+                   (workspace_id,))
+        db.execute("DELETE FROM workspace_invites WHERE workspace_id = ?", (workspace_id,))
+        db.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (workspace_id,))
+        db.execute("DELETE FROM workspaces WHERE id = ?", (workspace_id,))
 
 
 def verified_email(db, user):

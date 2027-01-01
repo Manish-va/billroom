@@ -74,6 +74,7 @@ let session;
 let workspaceId = '';
 let workspaces = [];
 let emailConfigured = false;
+let recoveringWorkspace = false;
 let pendingInvite = '';
 function readInviteFragment() {
   const match = location.hash.match(/^#invite=([a-zA-Z0-9_-]{1,100})$/);
@@ -110,6 +111,9 @@ async function api(path, payload, id = workspaceId) {
       workspaceId = '';
       dialog.close();
       renderAuth();
+    }
+    if (data.code === 'workspace_unavailable' && session && id === workspaceId) {
+      await recoverWorkspace();
     }
     throw new Error(data.error || 'The request could not be completed.');
   }
@@ -149,6 +153,29 @@ async function loadWorkspaceState(preferred = '') {
   }
   return data;
 }
+
+async function recoverWorkspace() {
+  if (recoveringWorkspace) return;
+  recoveringWorkspace = true;
+  try {
+    useServerState(await api('state', undefined, ''));
+    if (dialog.open) dialog.close();
+    render();
+    notify('This workspace is no longer available. Switched to an available workspace.');
+  } catch (error) {
+    main.replaceChildren();
+    if (dialog.open) dialog.close();
+    notify(error.message);
+  } finally {
+    recoveringWorkspace = false;
+  }
+}
+
+const currentWorkspace = () => workspaces.find((item) => item.id === workspaceId);
+const activeWorkspace = () => !currentWorkspace()?.purgeAfter;
+const trashDeadline = (workspace) => new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium', timeStyle: 'short',
+}).format(new Date(workspace.purgeAfter * 1000));
 
 function renderAuth(join = authFirst, message = '', email = '') {
   sidebar.hidden = true;
@@ -289,7 +316,7 @@ const recordedAmount = (purchase) => {
 const pill = (status) => `<span class="pill ${status.toLowerCase().replaceAll(' ', '-')}">${esc(status)}</span>`;
 
 function renderChrome() {
-  const current = workspaces.find((item) => item.id === workspaceId);
+  const current = currentWorkspace();
   sidebar.innerHTML = `
     <a class="brand" href="#overview"><span class="brand-mark">${icon('receipt')}</span>Billroom</a>
     ${current ? `<button type="button" class="workspace" data-action="workspaces" aria-label="Switch or manage workspaces"><span class="workspace-icon">${icon('briefcase')}</span><span>${esc(current.name)}</span>${icon('more')}</button>` : '<div class="workspace">My workspace</div>'}
@@ -317,7 +344,7 @@ function purchaseRow(purchase, selectable) {
 }
 
 function purchaseTable(purchases, selectable = false) {
-  if (!purchases.length) return `<div class="empty">${icon('receipt')}<p>No purchases found.</p>${button('Add purchase', 'add', 'plus', 'primary')}</div>`;
+  if (!purchases.length) return `<div class="empty">${icon('receipt')}<p>No purchases found.</p>${activeWorkspace() ? button('Add purchase', 'add', 'plus', 'primary') : ''}</div>`;
   return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr>${selectable ? '<th scope="col" class="purchase-select"><input type="checkbox" id="select-visible-purchases" aria-label="Select all visible purchases"></th>' : ''}<th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map((purchase) => purchaseRow(purchase, selectable)).join('')}</tbody></table></div>`;
 }
 
@@ -338,11 +365,11 @@ function renderOverview() {
     ['check', 'green', 'Reimbursed amount', money(reimbursed / 100)],
     ['rupee', 'amber', 'Not reimbursed amount', money(notReimbursed / 100)],
   ];
-  return `${heading('Overview', 'Manage your purchases, products, and payment records.', button('Add purchase', 'add', 'plus', 'primary'))}
-    <section class="hero" aria-labelledby="scan-heading">
+  return `${heading('Overview', 'Manage your purchases, products, and payment records.', activeWorkspace() ? button('Add purchase', 'add', 'plus', 'primary') : '')}
+    ${activeWorkspace() ? `<section class="hero" aria-labelledby="scan-heading">
       <div class="hero-content"><span class="hero-label">${icon('sparkle')} Receipt scanner</span><h2 id="scan-heading">From receipt to record.</h2><p>Upload a bill and review the details before saving.</p>${button('Scan receipt', 'scan', 'scan', 'dark')}</div>
       <div class="hero-art" aria-hidden="true"><span class="art-orbit"></span><span class="art-card"></span><span class="paper"><b>RECEIPT</b><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i><i class="paper-line"></i></span><span class="art-bubble">${icon('check')}</span><span class="art-sparkle">${icon('sparkle')}</span></div>
-    </section>
+    </section>` : ''}
     <section class="metrics" aria-label="Workspace totals">${metrics.map(([glyph, color, label, value, note]) => `<article class="metric">${tile(glyph, color)}<div><div class="metric-label">${label}</div><strong class="metric-value">${value}</strong>${note ? `<small>${note}</small>` : ''}</div></article>`).join('')}</section>
     ${state.drafts.length ? `<section class="panel" style="margin-bottom: 16px"><div class="panel-header"><div><h2>Drafts</h2><p>Continue working on an unfinished purchase.</p></div><a class="button" href="#purchases">View drafts ${icon('arrow')}</a></div></section>` : ''}
     <section class="panel"><div class="panel-header"><div><h2>Recent purchases</h2><p>Your latest saved purchase records.</p></div><a class="button" href="#purchases">View all ${icon('arrow')}</a></div>
@@ -382,7 +409,7 @@ function purchaseResults() {
 }
 
 function renderPurchases() {
-  return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
+  return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', activeWorkspace() ? button('Add purchase', 'add', 'plus', 'primary') : '')}
     <div class="stack">
       ${state.drafts.length ? `<section class="panel"><div class="panel-header"><h2>Drafts</h2></div><div class="filterbar">${state.drafts.map((draft) => button(draft.shop || 'Untitled draft', `draft:${draft.id}`, 'file')).join('')}</div></section>` : ''}
       <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by reimbursement"><option value="">All reimbursements</option>${Object.entries(reimbursementOptions).map(([value, label]) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${label}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div>
@@ -417,7 +444,12 @@ function render() {
   const hash = location.hash.slice(1);
   view = Object.hasOwn(nav, hash) ? hash : 'overview';
   renderChrome();
-  main.innerHTML = { overview: renderOverview, purchases: renderPurchases, products: renderProducts, payments: renderPayments }[view]();
+  const workspace = currentWorkspace();
+  const banner = workspace?.purgeAfter ? `<div class="notice workspace-trash-banner">
+    <p><strong>${esc(workspace.name)} is in Trash.</strong> You can view it until ${esc(trashDeadline(workspace))}.</p>
+    ${button('Restore workspace', `workspace-restore:${workspace.id}`)}
+  </div>` : '';
+  main.innerHTML = banner + { overview: renderOverview, purchases: renderPurchases, products: renderProducts, payments: renderPayments }[view]();
   if (view === 'purchases') syncPurchaseSelection();
 }
 
@@ -1146,7 +1178,7 @@ function confirmPayment(index) {
 }
 
 function showDetail(id) {
-  const purchase = state.purchases.find((entry) => entry.id === id);
+  const purchase = [...state.purchases, ...state.drafts].find((entry) => entry.id === id);
   if (!purchase) return;
   editor = purchase;
   const detail = (label, value) => `<div><span>${label}</span><strong>${esc(value)}</strong></div>`;
@@ -1380,7 +1412,7 @@ function showProfile() {
       <div class="dialog-body">
         ${field('Display name', 'name', state.profile, 'required maxlength="80"')}
         ${session && !session.verified ? `<div>${button('Verify email for password reset', 'verify-email')}</div>` : ''}
-        ${session ? `<div>${button('Import browser backup', 'choose-import', 'upload')}<input type="file" id="backup-import" accept="application/json,.json" hidden></div>` : button('Download browser backup', 'local-export', 'download')}
+        ${session ? (activeWorkspace() ? `<div>${button('Import browser backup', 'choose-import', 'upload')}<input type="file" id="backup-import" accept="application/json,.json" hidden></div>` : '') : button('Download browser backup', 'local-export', 'download')}
       </div>
       <div class="dialog-footer">${session ? button('Sign out', 'logout', null, 'push-left') : ''}${button('Cancel', 'close')}<button type="submit" class="button primary">Save name</button></div>
     </form>`);
@@ -1416,15 +1448,16 @@ async function accountAction(action) {
 }
 
 function showWorkspaces() {
-  const current = workspaces.find((item) => item.id === workspaceId);
+  const current = currentWorkspace();
   if (!current) return;
+  const trashed = workspaces.filter((item) => item.purgeAfter);
   showDialog('Workspaces', '', `
     <div class="dialog-body workspace-dialog">
-      <div class="stack">${workspaces.map((item) => `<button type="button" class="button workspace-choice" data-action="workspace-open:${esc(item.id)}" ${item.id === workspaceId ? 'disabled aria-current="true"' : ''}>
+      <div class="stack">${workspaces.filter((item) => !item.purgeAfter).map((item) => `<button type="button" class="button workspace-choice" data-action="workspace-open:${esc(item.id)}" ${item.id === workspaceId ? 'disabled aria-current="true"' : ''}>
         ${icon(item.kind === 'personal' ? 'briefcase' : 'box')} ${esc(item.name)}
         <small>${item.kind === 'personal' ? 'Private' : item.owner ? 'Shared · Owner' : 'Shared'}${item.id === workspaceId ? ' · Current' : ''}</small>
       </button>`).join('')}</div>
-      ${current.kind === 'shared' && current.owner ? `<form id="workspace-invite" class="stack">
+      ${current.kind === 'shared' && current.owner && !current.purgeAfter ? `<form id="workspace-invite" class="stack">
         ${field(`Invite someone to ${current.name}`, 'email', '', 'type="email" required maxlength="160"')}
         <div class="evidence-actions">
           <button type="submit" class="button" value="link">Create invite link</button>
@@ -1433,7 +1466,15 @@ function showWorkspaces() {
         <label class="field" id="workspace-invite-result" hidden>Share this single-use link. It expires in 24 hours.
           <input id="workspace-invite-link" readonly>
         </label>
-      </form>` : ''}
+      </form><div>${button(`Move ${current.name} to Trash`, `workspace-trash:${current.id}`, null, 'danger-text')}</div>` : ''}
+      ${trashed.length ? `<section class="stack" aria-label="Workspace Trash"><h3>Trash</h3>
+        ${trashed.map((item) => `<div class="repeat-row">
+          <strong>${esc(item.name)}</strong><p class="section-note">Scheduled for permanent deletion on ${esc(trashDeadline(item))}.</p>
+          <div class="evidence-actions">
+            ${item.id === workspaceId ? '' : button('View workspace', `workspace-open:${item.id}`)}
+            ${button('Restore workspace', `workspace-restore:${item.id}`)}
+          </div>
+        </div>`).join('')}</section>` : ''}
       <form id="workspace-create" class="stack">
         ${field('New shared workspace', 'name', '', 'placeholder="Workspace name" required maxlength="80"')}
         <div><button type="submit" class="button">Create shared workspace</button></div>
@@ -1457,6 +1498,35 @@ function showFormMessage(container, selector, message) {
   if (!note) return;
   note.textContent = message;
   note.hidden = false;
+}
+
+function showTrashConfirmation(id) {
+  const workspace = workspaces.find((item) => item.id === id);
+  if (!workspace?.owner || workspace.kind !== 'shared' || workspace.purgeAfter) return;
+  showDialog(`Move ${workspace.name} to Trash?`, '', `
+    <form id="workspace-trash-form" data-workspace-id="${esc(id)}">
+      <div class="dialog-body">
+        <p>Members will lose access immediately. You can view or restore the workspace for 30 days. After that, Billroom permanently deletes it and its records and attachments.</p>
+        <p id="workspace-message" class="notice" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">${button('Cancel', 'workspaces')}<button type="submit" class="button danger">Move to Trash</button></div>
+    </form>`);
+}
+
+async function changeWorkspaceTrash(id, restore, trigger) {
+  trigger.disabled = true;
+  try {
+    useServerState(await api(restore ? 'workspaces/restore' : 'workspaces/trash', { id }));
+    if (dialog.open) dialog.close();
+    render();
+    if (!restore) showWorkspaces();
+    notify(restore ? 'Workspace restored. Its members can access it again.' : 'Workspace moved to Trash for 30 days.');
+  } catch (error) {
+    if (dialog.open) showFormMessage(dialog, '#workspace-message', error.message);
+    else notify(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
 }
 
 async function requestEmailCode(trigger, purpose) {
@@ -1550,10 +1620,10 @@ document.addEventListener('click', (event) => {
   }
   const [action, argument] = target.dataset.action.split(':');
   switch (action) {
-    case 'add': addPurchaseDialog(); break;
-    case 'manual-add': openEditor(); break;
+    case 'add': if (activeWorkspace()) addPurchaseDialog(); break;
+    case 'manual-add': if (activeWorkspace()) openEditor(); break;
     case 'editor-tab': openEditorTab(argument); break;
-    case 'scan': scanDialog(); break;
+    case 'scan': if (activeWorkspace()) scanDialog(); break;
     case 'scan-by-phone': showTransfer('bills', true); break;
     case 'select-receipt': document.querySelector('#scan-files').click(); break;
     case 'sample-scan':
@@ -1669,6 +1739,8 @@ document.addEventListener('click', (event) => {
     case 'logout': accountAction(action); break;
     case 'workspaces': showWorkspaces(); break;
     case 'workspace-open': switchWorkspace(argument, target); break;
+    case 'workspace-trash': showTrashConfirmation(argument); break;
+    case 'workspace-restore': changeWorkspaceTrash(argument, true, target); break;
     case 'signup-code': requestEmailCode(target, 'signup'); break;
     case 'account-code': requestEmailCode(target, 'account'); break;
     case 'reset-code': requestEmailCode(target, 'reset'); break;
@@ -1813,6 +1885,7 @@ document.addEventListener('submit', async (event) => {
   if (['workspace-invite', 'workspace-create', 'workspace-join'].includes(form.id)) {
     submitWorkspaceForm(form, event.submitter);
   }
+  if (form.id === 'workspace-trash-form') changeWorkspaceTrash(form.dataset.workspaceId, false, event.submitter);
   if (form.id === 'global-search') {
     search = form.elements.search.value;
     statusFilter = '';
@@ -1860,6 +1933,22 @@ window.addEventListener('hashchange', () => {
   const openedInvite = readInviteFragment();
   render();
   if (openedInvite && session) showWorkspaces();
+});
+window.addEventListener('focus', async () => {
+  const workspace = currentWorkspace();
+  if (!session || workspace?.kind !== 'shared') return;
+  try {
+    const data = await api('state', undefined, workspace.id);
+    if (workspaceId !== workspace.id) return;
+    const refreshed = data.workspaces.find((item) => item.id === workspace.id);
+    if (refreshed?.purgeAfter !== workspace.purgeAfter) {
+      if (dialog.open) dialog.close();
+      useServerState(data);
+      render();
+    }
+  } catch {
+    // The API handles lost workspace access. A connection failure leaves the current view available.
+  }
 });
 
 (async () => {

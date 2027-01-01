@@ -18,6 +18,10 @@ Set `BILLROOM_RESEND_API_KEY` to a Resend sending key and `BILLROOM_EMAIL_FROM` 
 
 **Forgot password?** on the sign-in screen sends a single-use reset code to the verified account email. If you created your account before email verification was added, sign in with your current password and choose **Account settings → Verify email for password reset** first. After a password reset, sign in again with the new password. Existing sessions are signed out.
 
+### Workspace Trash
+
+Open the workspace menu in a shared workspace you created and choose **Move to Trash**. Members immediately lose access. For 30 days, you can view the workspace from the **Trash** section or choose **Restore workspace** to give its members access again. After the deadline, the workspace cannot be recovered. Billroom removes its records and attachments during scheduled cleanup when the service is running. Personal workspaces stay available.
+
 On **Purchases**, tick the saved records you want to export. **Create Excel** downloads a workbook with Purchases, Items, and Payments sheets. **Create payment PDF** downloads the reimbursement status and balance for the selected purchases, followed by copies of any attached payment receipts. Use the reimbursement filter and the header checkbox to select visible purchases with the status you want.
 
 Purchases, Products, and Payments show 10 rows per page. The Purchases header checkbox selects rows on the current page. Selections carry across pages for Excel and PDF exports.

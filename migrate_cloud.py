@@ -46,6 +46,13 @@ def migrate(source_path):
                     rows = source.execute(f"SELECT {columns} FROM {table}").fetchall()
                     values = ", ".join("?" for _ in columns.split(","))
                     target.executemany(f"INSERT INTO {table} ({columns}) VALUES ({values})", [tuple(row) for row in rows])
+                for table, columns in (("workspace_trash", "workspace_id, purge_after"),
+                                       ("workspace_migrations", "name")):
+                    if source.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+                        rows = source.execute(f"SELECT {columns} FROM {table}").fetchall()
+                        values = ", ".join("?" for _ in columns.split(","))
+                        target.executemany(f"INSERT INTO {table} ({columns}) VALUES ({values}) ON CONFLICT DO NOTHING",
+                                            [tuple(row) for row in rows])
             count = 0
             for file in source.execute("SELECT id, record_id, name, mime, data FROM attachments ORDER BY id"):
                 storage.upload(file["id"], file["mime"], file["data"])

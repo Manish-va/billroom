@@ -42,6 +42,7 @@ RECEIPT_ASSET_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".wa
                        ".gz": "application/gzip", ".ttf": "font/ttf", ".pfb": "application/octet-stream"}
 COOKIE = "billroom_session"
 SESSION_SECONDS = 7 * 24 * 3600
+WORKSPACE_RETENTION = 30 * 24 * 3600
 FILE_LIMIT = 8 * 1024 * 1024
 BODY_LIMIT = 40 * 1024 * 1024
 TRANSFER_SECONDS = 10 * 60
@@ -95,9 +96,10 @@ CREATE TABLE IF NOT EXISTS storage_cleanup (
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         self.status = status
         self.message = message
+        self.code = code
 
 
 def database(path):
@@ -178,10 +180,10 @@ def decode_file(file):
     return name, mime, blob
 
 
-def record_json(row, viewer_id):
+def record_json(row, viewer_id, allow_edit=True):
     body = json.loads(row["body"])
     body.setdefault("reimbursementStatus", "not_reimbursed")
-    own = row["author"] == viewer_id
+    own = allow_edit and row["author"] == viewer_id
     body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"],
                 editedBy=row["editor_name"], canEdit=own, canDelete=own)
     return body
@@ -375,7 +377,9 @@ class BillroomHandler(BaseHTTPRequestHandler):
 
     def claim_invite(self, db, code, email, user_id, now):
         invite = db.execute("""DELETE FROM workspace_invites
-            WHERE token = ? AND email = ? AND expires > ? RETURNING workspace_id""",
+            WHERE token = ? AND email = ? AND expires > ?
+              AND workspace_id NOT IN (SELECT workspace_id FROM workspace_trash)
+            RETURNING workspace_id""",
                             (digest(code), email, now)).fetchone()
         if not invite:
             raise Problem(403, "This invite has expired or was issued to a different email.")
@@ -384,10 +388,42 @@ class BillroomHandler(BaseHTTPRequestHandler):
 
     def workspace_context(self, db, user, requested=""):
         available = workspaces.memberships(db, user["id"])
-        current = next((item for item in available if item["id"] == requested), None) if requested else next(iter(available), None)
+        current = (next((item for item in available if item["id"] == requested), None) if requested else
+                   next((item for item in available if item["purge_after"] is None), None))
         if not current:
-            raise Problem(403, "You do not have access to this workspace.")
+            raise Problem(403, "You do not have access to this workspace.", "workspace_unavailable")
         return current
+
+    def require_active_workspace(self, db):
+        workspace = db.execute("""SELECT purge_after FROM workspaces LEFT JOIN workspace_trash
+            ON workspace_trash.workspace_id = workspaces.id WHERE workspaces.id = ?""", (self.workspace["id"],)).fetchone()
+        if not workspace:
+            raise Problem(403, "You do not have access to this workspace.", "workspace_unavailable")
+        if workspace["purge_after"] is not None:
+            raise Problem(409, "This workspace is in Trash. The creator can restore it before making changes.")
+
+    def change_workspace_trash(self, db, user, body, restore):
+        workspace_id = text(body.get("id", ""), 80)
+        if not SAFE_ID.fullmatch(workspace_id):
+            raise Problem(400, "Choose a workspace.")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            workspace = self.workspace_context(db, user, workspace_id)
+            if workspace["kind"] != "shared" or workspace["owner_id"] != user["id"]:
+                raise Problem(403, "Only the shared workspace creator can move it to Trash or restore it.")
+            if restore:
+                db.execute("DELETE FROM workspace_trash WHERE workspace_id = ? AND purge_after > ?",
+                           (workspace_id, now))
+            elif workspace["purge_after"] is None:
+                db.execute("INSERT INTO workspace_trash VALUES (?, ?)", (workspace_id, now + WORKSPACE_RETENTION))
+                db.execute("DELETE FROM transfers WHERE token IN (SELECT token FROM workspace_transfers WHERE workspace_id = ?)",
+                           (workspace_id,))
+        next_workspace = workspace_id if restore else (
+            f"personal-{user['id']}" if self.workspace["id"] == workspace_id else self.workspace["id"]
+        )
+        self.workspace = self.workspace_context(db, user, next_workspace)
+        self.state(db, user)
 
     def login(self, db, body):
         email = text(body.get("email", ""), 160).lower()
@@ -413,23 +449,28 @@ class BillroomHandler(BaseHTTPRequestHandler):
                                      "setupRequired": bool(first and self.server.setup_token),
                                      "emailConfigured": workspaces.mail_configured()})
             return
-        workspace = self.workspace
+        workspace = self.workspace_context(db, user, self.workspace["id"])
+        editable = workspace["purge_after"] is None
         records = db.execute("""
             SELECT records.*, author.name author_name, editor.name editor_name FROM records
             JOIN workspace_records ON record_id = records.id
+            JOIN workspaces ON workspaces.id = workspace_records.workspace_id
+            LEFT JOIN workspace_trash ON workspace_trash.workspace_id = workspaces.id
             JOIN users author ON author.id = records.author
             LEFT JOIN users editor ON editor.id = records.editor
-            WHERE workspace_id = ? AND (draft = 0 OR records.author = ?)
+            WHERE workspaces.id = ? AND (draft = 0 OR records.author = ?)
+              AND (purge_after IS NULL OR (workspaces.owner_id = ? AND purge_after > ?))
             ORDER BY updated DESC, records.id DESC
-        """, (workspace["id"], user["id"])).fetchall()
+        """, (workspace["id"], user["id"], user["id"], int(time.time()))).fetchall()
         self.json_response(200, {
             "user": {"name": user["name"], "email": user["email"], "verified": workspaces.verified_email(db, user)},
             "workspace": workspace["id"],
             "workspaces": [{"id": item["id"], "name": item["name"], "kind": item["kind"],
-                            "owner": item["owner_id"] == user["id"]} for item in workspaces.memberships(db, user["id"])],
+                            "owner": item["owner_id"] == user["id"], "purgeAfter": item["purge_after"]}
+                           for item in workspaces.memberships(db, user["id"])],
             "emailConfigured": workspaces.mail_configured(),
-            "purchases": [record_json(row, user["id"]) for row in records if not row["draft"]],
-            "drafts": [record_json(row, user["id"]) for row in records if row["draft"]],
+            "purchases": [record_json(row, user["id"], editable) for row in records if not row["draft"]],
+            "drafts": [record_json(row, user["id"], editable) for row in records if row["draft"]],
             "scanner": bool(os.environ.get("OPENAI_API_KEY")),
             "release": os.environ.get("RENDER_GIT_COMMIT"),
         })
@@ -455,6 +496,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
         owner = digest(self.token())
         with db:
             db.execute("BEGIN IMMEDIATE")
+            self.require_active_workspace(db)
             db.execute("DELETE FROM transfers WHERE expires <= ?", (int(time.time()),))
             count = db.execute(
                 "SELECT COUNT(*) AS active_count FROM transfers WHERE session = ?", (owner,)
@@ -534,6 +576,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
         storage = self.server.storage
         with db:
             db.execute("BEGIN IMMEDIATE")
+            self.require_active_workspace(db)
             existing = db.execute("""SELECT records.*, workspace_id FROM records
                 JOIN workspace_records ON record_id = records.id WHERE records.id = ?""", (record_id,)).fetchone()
             if existing and (existing["workspace_id"] != self.workspace["id"] or existing["author"] != user["id"]):
@@ -630,6 +673,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
             raise Problem(400, "Invalid purchase ID.")
         with db:
             db.execute("BEGIN IMMEDIATE")
+            self.require_active_workspace(db)
             record = db.execute("""SELECT author, revision FROM records JOIN workspace_records ON record_id = id
                 WHERE id = ? AND workspace_id = ?""", (record_id, self.workspace["id"])).fetchone()
             if record:
@@ -662,9 +706,12 @@ class BillroomHandler(BaseHTTPRequestHandler):
             FROM records JOIN users author ON author.id = records.author
             LEFT JOIN users editor ON editor.id = records.editor
             JOIN workspace_records ON record_id = records.id
-            WHERE workspace_id = ? AND records.draft = 0 AND records.id IN ({placeholders})
+            JOIN workspaces ON workspaces.id = workspace_records.workspace_id
+            LEFT JOIN workspace_trash ON workspace_trash.workspace_id = workspaces.id
+            WHERE workspaces.id = ? AND records.draft = 0 AND records.id IN ({placeholders})
+              AND (purge_after IS NULL OR (workspaces.owner_id = ? AND purge_after > ?))
             ORDER BY records.updated DESC, records.id DESC
-        """, [self.workspace["id"], *ids]).fetchall()
+        """, [self.workspace["id"], *ids, user["id"], int(time.time())]).fetchall()
         if len(records) != len(ids):
             raise Problem(409, "Some selected purchases are unavailable. Refresh and select them again.")
         purchases = [record_json(row, user["id"]) for row in records]
@@ -740,6 +787,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
             self.workspace = self.workspace_context(db, user, self.headers.get("X-Billroom-Workspace", ""))
             if method == "GET" and path == "/api/state":
                 return self.state(db, user)
+            if method == "POST" and path in ("/api/workspaces/trash", "/api/workspaces/restore"):
+                return self.change_workspace_trash(db, user, body, path.endswith("/restore"))
             if method == "POST" and path == "/api/workspaces/create":
                 name = text(body.get("name", ""), 80)
                 if not name:
@@ -782,8 +831,11 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 file = db.execute("""
                     SELECT attachments.* FROM attachments JOIN records ON records.id = attachments.record_id
                     JOIN workspace_records ON workspace_records.record_id = records.id
-                    WHERE attachments.id = ? AND workspace_id = ? AND (records.draft = 0 OR records.author = ?)
-                """, (path.rsplit("/", 1)[-1], self.workspace["id"], user["id"])).fetchone()
+                    JOIN workspaces ON workspaces.id = workspace_records.workspace_id
+                    LEFT JOIN workspace_trash ON workspace_trash.workspace_id = workspaces.id
+                    WHERE attachments.id = ? AND workspaces.id = ? AND (records.draft = 0 OR records.author = ?)
+                      AND (purge_after IS NULL OR (workspaces.owner_id = ? AND purge_after > ?))
+                """, (path.rsplit("/", 1)[-1], self.workspace["id"], user["id"], user["id"], int(time.time()))).fetchone()
                 if not file:
                     raise Problem(404, "File not found.")
                 disposition = "inline; filename*=UTF-8''" + quote(file["name"], safe="")
@@ -819,6 +871,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
                     raise Problem(503, "Email invites need a configured email sender and a public HTTPS Billroom address.")
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    self.require_active_workspace(db)
                     if by_email and not workspaces.reserve_invite_email(db, token, user["id"], email, now):
                         raise Problem(429, "Too many email invites. You can still create a link to share.")
                     db.execute("DELETE FROM workspace_invites WHERE expires <= ? OR (workspace_id = ? AND email = ?)",
@@ -863,7 +916,10 @@ class BillroomHandler(BaseHTTPRequestHandler):
         try:
             self.handle_route(method)
         except Problem as error:
-            self.json_response(error.status, {"error": error.message})
+            body = {"error": error.message}
+            if error.code:
+                body["code"] = error.code
+            self.json_response(error.status, body)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except (ValueError, OverflowError):
@@ -898,7 +954,9 @@ class BillroomServer(ThreadingHTTPServer):
     def cleanup(self, now):
         try:
             with closing(database(self.db_path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM transfers WHERE expires <= ?", (now,))
+                workspaces.purge_expired(db, now, self.storage is not None)
                 removed = db.execute("SELECT id FROM storage_cleanup LIMIT 10").fetchall() if self.storage else []
             for file in removed:
                 self.storage.delete(file["id"])
