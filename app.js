@@ -59,6 +59,7 @@ let view = 'overview';
 let search = '';
 let statusFilter = '';
 let editor;
+let editorTab = 'details';
 let toastTimer;
 let previewUrl;
 let previewReturn;
@@ -186,14 +187,26 @@ function notify(message) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
 }
 
-const paidOn = (purchase) => Math.round((purchase.payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0) * 100) / 100;
+const paidOn = (purchase) => Math.round((purchase.payments || []).reduce((sum, payment) =>
+  sum + (payment.reviewRequired ? 0 : Number(payment.amount || 0)), 0) * 100) / 100;
+const hasUnreviewedPayment = (purchase) => (purchase.payments || []).some((payment) =>
+  payment.reviewRequired || (payment.receipts?.length && !payment.amount));
 function paymentStatus(purchase) {
-  if (!purchase.total) return 'No total';
-  if (paidOn(purchase) >= Number(purchase.total)) return 'Paid';
-  return paidOn(purchase) > 0 ? 'Partial' : 'Unpaid';
+  if (purchase.paymentOverride === 'paid') return 'Paid';
+  const paid = paidOn(purchase);
+  if (!paid && purchase.paymentOverride === 'unpaid') return 'Unpaid';
+  if (purchase.total && paid >= Number(purchase.total)) return 'Paid';
+  if (paid > 0) return purchase.total ? 'Partial' : 'Payment recorded';
+  if (hasUnreviewedPayment(purchase)) return 'Needs review';
+  return purchase.total ? 'Unpaid' : 'No total';
 }
-const balance = (purchase) => purchase.total ? Math.max(0, Math.round((Number(purchase.total) - paidOn(purchase)) * 100) / 100) : '';
-const pill = (status) => `<span class="pill ${status.toLowerCase()}">${esc(status)}</span>`;
+const balance = (purchase) => purchase.paymentOverride === 'paid' ? 0 :
+  purchase.total ? Math.max(0, Math.round((Number(purchase.total) - paidOn(purchase)) * 100) / 100) : '';
+const recordedAmount = (purchase) => {
+  const paid = paidOn(purchase);
+  return money(!paid && (purchase.paymentOverride === 'paid' || hasUnreviewedPayment(purchase)) ? '' : paid);
+};
+const pill = (status) => `<span class="pill ${status.toLowerCase().replaceAll(' ', '-')}">${esc(status)}</span>`;
 
 function renderChrome() {
   sidebar.innerHTML = `
@@ -261,7 +274,7 @@ function renderPurchases() {
   return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
     <div class="stack">
       ${state.drafts.length ? `<section class="panel"><div class="panel-header"><h2>Drafts</h2></div><div class="filterbar">${state.drafts.map((draft) => button(draft.shop || 'Untitled draft', `draft:${draft.id}`, 'file')).join('')}</div></section>` : ''}
-      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div><div id="purchase-results">${purchaseTable(filteredPurchases())}</div></section>
+      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'Needs review', 'Payment recorded', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div><div id="purchase-results">${purchaseTable(filteredPurchases())}</div></section>
     </div>`;
 }
 
@@ -271,7 +284,7 @@ function renderProducts() {
 }
 
 function renderPayments() {
-  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${money(paidOn(purchase))}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(paymentStatus(purchase))}</td><td>${button('Edit payments', `edit:${purchase.id}`)}</td></tr>`).join('');
+  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(paymentStatus(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
   return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Status</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div></section>`;
 }
 
@@ -309,7 +322,11 @@ function attachmentList(files, path, editable = false) {
 
 function fileField(label, path, files, accept = 'image/*,application/pdf') {
   const checkable = path === 'bills' && serverMode;
-  return `<label class="field full">${esc(label)} <span class="hint">Optional${checkable ? (scanner ? ' · Bill uploads use OpenAI to suggest details' : ' · Bill uploads are read in this browser') : ''}</span><input type="file" accept="${accept}" multiple data-attachments="${path}" ${checkable && editor.billPending ? 'disabled' : ''}></label>
+  const paymentIndex = path.match(/^payments\.(\d+)\.receipts$/)?.[1];
+  const busy = (checkable && editor.billPending) || editor.payments[paymentIndex]?.scanPending;
+  const reading = scanner && (checkable || paymentIndex !== undefined) ? ' · Read with OpenAI' :
+    checkable ? ' · Read in this browser' : '';
+  return `<label class="field full">${esc(label)} <span class="hint">Optional${reading}</span><input type="file" accept="${accept}" multiple data-attachments="${path}" ${busy ? 'disabled' : ''}></label>
     ${serverMode ? `<div>${button('Receive via QR', `receive:${path}`, 'qr')}</div>` : ''}${attachmentList(files, path, true)}`;
 }
 
@@ -343,6 +360,7 @@ function evidencePrompt() {
 }
 
 function focusAttachment(path) {
+  openEditorTab(path.startsWith('items.') ? 'items' : path.startsWith('payments.') ? 'payments' : 'details');
   const input = dialog.querySelector(`[data-attachments="${path}"]`);
   if (!input) return;
   input.scrollIntoView({ block: 'center' });
@@ -368,16 +386,25 @@ function itemFields(item, index) {
 }
 
 function paymentFields(payment, index) {
-  const methods = ['', 'UPI', 'Card', 'Cash', 'Bank transfer', 'Other'];
+  const methods = ['', 'UPI', 'PhonePe', 'Google Pay', 'Paytm', 'Card', 'Cash', 'Bank transfer', 'Other'];
+  if (payment.method && !methods.includes(payment.method)) methods.push(payment.method);
+  const canConfirm = payment.reviewRequired && !['failed', 'pending', 'not_payment'].includes(payment.receiptStatus);
+  const blocked = payment.reviewRequired && !canConfirm;
   return `<div class="repeat-row" data-payment="${index}">
     <div class="repeat-heading"><span>Payment ${index + 1}</span>${cross(`Remove payment ${index + 1}`, `remove-payment:${index}`)}</div>
     <div class="field-grid">
       ${field('Amount paid (₹)', 'amount', payment.amount, 'type="number" min="0.01" step="0.01"')}
       ${field('Payment date', 'date', payment.date, 'type="date"')}
-      <label class="field">Payment method<select name="method">${methods.map((method) => `<option value="${method}" ${method === (payment.method || '') ? 'selected' : ''}>${method || 'Select a method'}</option>`).join('')}</select></label>
+      <label class="field">Payment method<select name="method">${methods.map((method) => `<option value="${esc(method)}" ${method === (payment.method || '') ? 'selected' : ''}>${esc(method || 'Select a method')}</option>`).join('')}</select></label>
       ${field('Transaction reference', 'reference', payment.reference)}
-      <div class="field full">${fileField('Payment receipts', `payments.${index}.receipts`, payment.receipts)}</div>
-      ${scanner && payment.receipts?.length ? `<div class="field full"><span>${button('Read receipt with OpenAI', `scan-payment:${index}`, 'scan')}</span>${payment.scanNote ? `<span class="hint">${esc(payment.scanNote)}</span>` : ''}</div>` : ''}
+      <div class="field full">${fileField('Payment receipt or screenshot', `payments.${index}.receipts`, payment.receipts)}</div>
+      ${payment.scanNote || payment.reviewRequired ? `<div class="notice field full" role="status">${esc(payment.scanNote ||
+        (blocked ? 'This proof did not show a completed payment. Add a successful receipt or record a separate payment.' :
+          'Check the amount and confirm this payment to update the balance.'))}</div>` : ''}
+      <div class="evidence-actions field full">
+        ${scanner && payment.receipts?.length && !payment.scanPending ? button('Read payment receipt', `scan-payment:${index}`, 'scan') : ''}
+        ${canConfirm && !payment.scanPending ? button('Confirm payment', `confirm-payment:${index}`, 'check', 'primary') : ''}
+      </div>
     </div>
   </div>`;
 }
@@ -387,21 +414,52 @@ function editorTitle() {
   return editor.scan ? 'Review receipt' : 'Add purchase';
 }
 
+const editorTabs = { details: 'Details', items: 'Items', payments: 'Payment' };
+
+function openEditorTab(tab) {
+  if (!Object.hasOwn(editorTabs, tab)) return;
+  editorTab = tab;
+  dialog.querySelectorAll('[data-editor-section]').forEach((panel) => {
+    panel.hidden = panel.dataset.editorSection !== tab;
+  });
+  dialog.querySelectorAll('[data-editor-tab]').forEach((control) => {
+    control.setAttribute('aria-pressed', String(control.dataset.editorTab === tab));
+  });
+}
+
+function paymentSummary() {
+  const status = paymentStatus(editor);
+  return `<div class="payment-summary-line"><div><strong>Status</strong> ${pill(status)}</div>
+    <div class="evidence-actions">
+      ${status !== 'Paid' ? button('Mark as paid', 'mark-payment:paid', 'check') : ''}
+      ${status !== 'Unpaid' && !paidOn(editor) ? button('Mark as unpaid', 'mark-payment:unpaid') : ''}
+      ${editor.paymentOverride ? button('Use recorded payments', 'mark-payment:auto', null, 'text-button') : ''}
+    </div></div>
+    <p class="section-note">Balance ${money(balance(editor))} · Recorded payments ${recordedAmount(editor)}</p>`;
+}
+
+function editorIsReading() {
+  return editor.billPending || editor.payments.some((payment) => payment.scanPending);
+}
+
 function showEditor() {
   const formTop = dialog.scrollTop;
   const existing = state.purchases.some((purchase) => purchase.id === editor.id);
   const names = new Set(state.purchases.flatMap((purchase) => purchase.items.map((item) => item.name)));
-  showDialog(editorTitle(), 'Items, bills, and payments belong to the same purchase.', `
-    <form id="purchase-form">
+  showDialog(editorTitle(), '', `
+    <form id="purchase-form" novalidate>
+      <div class="editor-tabs" role="group" aria-label="Purchase sections">
+        ${Object.entries(editorTabs).map(([tab, label]) => `<button type="button" class="editor-tab" data-editor-tab="${tab}" data-action="editor-tab:${tab}" aria-controls="editor-${tab}" aria-pressed="${editorTab === tab}">${label}${tab === 'payments' ? ` <span id="editor-payment-pill">${pill(paymentStatus(editor))}</span>` : ''}</button>`).join('')}
+      </div>
       <div class="dialog-body">
-        ${editor.scan ? `<div class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</div>` : ''}
-        <div class="notice" id="duplicate-message" hidden></div>
-        <fieldset class="form-section"><legend>Purchase details</legend><div class="field-grid" id="purchase-fields">
+        <fieldset class="form-section" id="editor-details" data-editor-section="details"><legend>Purchase details</legend>
+        ${editor.scan ? `<p class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</p>` : ''}
+        <div class="notice" id="duplicate-message" hidden></div><div class="field-grid" id="purchase-fields">
           ${field('Shop or provider', 'shop', editor.shop, 'placeholder="e.g. Croma"')}
           ${field('Purchase date', 'date', editor.date, 'type="date" required')}
           ${field('Bill or booking reference', 'reference', editor.reference)}
           ${field('Bill total (₹)', 'total', editor.total, 'type="number" min="0" step="0.01"')}
-          <label class="field full">Notes<textarea name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></label>
+          <details class="field full" ${editor.notes ? 'open' : ''}><summary>Notes</summary><textarea aria-label="Notes" name="notes" placeholder="Project, location, or anything worth remembering">${esc(editor.notes)}</textarea></details>
           <div class="field full">
             ${fileField('Bill photos or PDFs', 'bills', editor.bills)}
             ${editor.billNote ? `<div class="notice" role="${editor.billRejected ? 'alert' : 'status'}">${esc(editor.billNote)}</div>` : ''}
@@ -409,18 +467,24 @@ function showEditor() {
             ${evidencePrompt()}
           </div>
         </div></fieldset>
-        <fieldset class="form-section"><legend>Products and services</legend>
+        <fieldset class="form-section" id="editor-items" data-editor-section="items"><legend>Products and services</legend>
           <datalist id="product-names">${[...names].map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
           ${editor.items.map(itemFields).join('')}${button('Add item', 'add-item', 'plus')}
         </fieldset>
-        <fieldset class="form-section" id="payment-editor"><legend>Payments</legend>
-          ${editor.payments.map(paymentFields).join('')}${button('Add payment', 'add-payment', 'plus')}
+        <fieldset class="form-section" id="editor-payments" data-editor-section="payments"><legend>Payment</legend>
+          <div class="payment-summary" id="editor-payment-summary" aria-live="polite">${paymentSummary()}</div>
+          <div class="evidence-actions payment-actions">
+            ${button('Add payment receipt', 'evidence-payment', 'upload')}
+            ${button('Enter payment manually', 'add-payment', 'plus')}
+          </div>
+          ${editor.payments.map(paymentFields).join('')}
         </fieldset>
       </div>
       <div class="dialog-footer">${!existing ? button('Save draft', 'save-draft', 'file', 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
     </form>`);
   dialog.scrollTop = formTop;
-  if (editor.billPending) {
+  openEditorTab(editorTab);
+  if (editorIsReading()) {
     dialog.querySelectorAll('[data-action="save-draft"], [data-action^="receive:"], [data-action^="preview:"], [data-action^="remove-file:bills."], button[type="submit"]').forEach((control) => {
       control.disabled = true;
     });
@@ -444,6 +508,13 @@ function captureEditor() {
   });
 }
 
+function refreshPaymentSummary() {
+  const summary = dialog.querySelector('#editor-payment-summary');
+  if (!summary) return;
+  dialog.querySelector('#editor-payment-pill').innerHTML = pill(paymentStatus(editor));
+  summary.innerHTML = paymentSummary();
+}
+
 function updateDuplicateWarning() {
   const warning = document.querySelector('#duplicate-message');
   if (!warning) return;
@@ -458,7 +529,7 @@ function scanDialog() {
   showDialog('Scan a receipt', 'Add a photo or PDF of the bill to start a purchase.', `
     <div class="dialog-body"><div class="dropzone" id="receipt-dropzone">
       ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : serverMode ? 'Billroom reads receipt photos and PDFs in your browser.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
-      ${button('Choose files', 'select-receipt', 'upload', 'primary')}<input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
+      <div class="evidence-actions">${button('Choose files', 'select-receipt', 'upload', 'primary')}${serverMode ? button('Receive via QR', 'scan-by-phone', 'qr') : ''}</div><input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
     </div></div>
     <div class="dialog-footer">${button('Try sample autofill', 'sample-scan', 'sparkle', 'push-left')}${button('Cancel', 'close')}</div>`);
   const dropzone = document.querySelector('#receipt-dropzone');
@@ -469,6 +540,19 @@ function scanDialog() {
     dropzone.classList.remove('dragging');
     scanFiles(event.dataTransfer.files);
   });
+}
+
+function addPurchaseDialog() {
+  showDialog('Add purchase', 'Choose how to start. You can edit the details before saving.', `
+    <div class="dialog-body purchase-options">
+      <button class="purchase-option" type="button" data-action="scan">
+        ${tile('upload')}<strong>Upload a bill</strong><span>Use a photo, PDF, or phone QR code.</span>
+      </button>
+      <button class="purchase-option" type="button" data-action="manual-add">
+        ${tile('file')}<strong>Enter manually</strong><span>Type the details and add optional proof.</span>
+      </button>
+    </div>
+    <div class="dialog-footer">${button('Cancel', 'close')}</div>`);
 }
 
 function usableFiles(files, imageOnly = false) {
@@ -515,6 +599,7 @@ async function pollTransfer(current) {
       });
       backFromTransfer();
       if (key === 'bills') reviewBillFiles(received);
+      else if (key === 'receipts') addPaymentReceipts(Number(parts[1]), received);
       else {
         owner[key] = [...(owner[key] || []), ...received];
         showEditor();
@@ -577,6 +662,7 @@ async function copyTransfer() {
 function scanFiles(files) {
   const bills = usableFiles(files);
   if (!bills.length) return;
+  editorTab = 'details';
   editor = { ...blankPurchase(), bills: serverMode ? [] : bills, date: '' };
   if (!serverMode) editor.scan = 'upload';
   showEditor();
@@ -665,7 +751,7 @@ async function reviewBillFiles(bills, attach = true) {
   draft.billRejected = result.classification !== 'receipt';
   if (draft.billRejected) {
     const messages = {
-      not_receipt: 'This does not look like a purchase bill. Choose a bill, sales invoice, or itemized receipt.',
+      not_receipt: 'This does not look like a purchase bill. For a PhonePe or bank screenshot, use Add payment receipt in the Payment section.',
       unreadable: 'Billroom could not read a purchase bill in these files. Try a clearer photo or an unlocked PDF.',
       page_limit: 'This bill has more than 12 pages. Upload the pages with the purchase details.',
       unavailable: 'The bill reader could not complete this check. Try again or enter the purchase manually.',
@@ -679,26 +765,80 @@ async function reviewBillFiles(bills, attach = true) {
   showEditor();
 }
 
-async function scanPayment(index, trigger) {
+function addPaymentReceipts(index, files) {
+  if (!files.length) return;
+  const payment = editor.payments[index];
+  payment.receipts = [...(payment.receipts || []), ...files];
+  if (!Number(payment.amount) || payment.reviewRequired) {
+    payment.reviewRequired = true;
+    payment.receiptStatus = '';
+  }
+  if (scanner) scanPayment(index, files);
+  else {
+    payment.scanNote = payment.reviewRequired ? 'Receipt attached. Enter and confirm the amount to update the balance.' : 'Receipt attached.';
+    showEditor();
+  }
+}
+
+async function scanPayment(index, receipts = editor.payments[index].receipts) {
   captureEditor();
   const draft = editor;
   const payment = draft.payments[index];
-  trigger.disabled = true;
+  if (payment.scanPending || !receipts?.length) return;
+  const recorded = Number(payment.amount) > 0 && !payment.reviewRequired;
+  payment.scanPending = true;
+  payment.scanNote = 'Checking the payment receipt…';
+  if (!recorded) payment.reviewRequired = true;
+  showEditor();
   try {
-    const files = await Promise.all(payment.receipts.map(async (file) => encodeFile(await attachmentFile(file))));
+    const files = await Promise.all(receipts.map(async (file) => encodeFile(await attachmentFile(file))));
     const result = await api('scan', { files, payment: true });
     if (editor !== draft || !dialog.open || !document.querySelector('#purchase-form') || !draft.payments.includes(payment)) return;
     captureEditor();
-    for (const key of ['amount', 'date', 'method', 'reference']) {
-      if ((!payment[key] || (key === 'date' && payment[key] === draft.date)) && result[key]) payment[key] = result[key];
+    const status = result.classification || 'unreadable';
+    if (!recorded) payment.receiptStatus = status;
+    if (status === 'successful') {
+      for (const key of ['amount', 'date', 'method', 'reference']) {
+        if ((!payment[key] || (key === 'date' && payment[key] === draft.date)) && result[key]) payment[key] = result[key];
+      }
     }
-    payment.scanNote = ['Review the suggested payment details.', ...(result.warnings || [])].join(' ');
-    showEditor();
-  } catch (error) {
-    notify(error.message);
+    const messages = {
+      successful: recorded ? 'Payment receipt read. Review the details.' : 'Payment receipt read. Check the amount, then choose Confirm payment.',
+      failed: 'The receipt shows a failed or reversed payment.',
+      pending: 'The receipt shows a pending payment.',
+      not_payment: 'This file did not look like proof of payment.',
+      unreadable: 'The receipt could not be read. Check it and enter the amount manually.',
+    };
+    payment.scanNote = [messages[status] || messages.unreadable, ...(result.warnings || [])].join(' ');
+  } catch {
+    if (editor === draft && dialog.open) captureEditor();
+    payment.scanNote = 'Automatic reading could not finish. Check the receipt and enter the amount manually.';
   } finally {
-    trigger.disabled = false;
+    payment.scanPending = false;
+    if (editor === draft && dialog.open && document.querySelector('#purchase-form') && draft.payments.includes(payment)) {
+      showEditor();
+    }
   }
+}
+
+function confirmPayment(index) {
+  captureEditor();
+  const payment = editor.payments[index];
+  if (['failed', 'pending', 'not_payment'].includes(payment.receiptStatus)) return;
+  if (!Number(payment.amount) || !dialog.querySelector(`[data-payment="${index}"] [name="amount"]`).reportValidity()) {
+    notify('Enter a valid amount to confirm the payment.');
+    return;
+  }
+  const reference = payment.reference.trim().toLowerCase();
+  if (reference && editor.payments.some((other) => other !== payment && !other.reviewRequired && Number(other.amount) > 0 &&
+      other.reference?.trim().toLowerCase() === reference)) {
+    notify('A payment with this transaction reference is already recorded.');
+    return;
+  }
+  payment.reviewRequired = false;
+  payment.scanNote = 'Payment confirmed.';
+  if (editor.paymentOverride === 'unpaid') editor.paymentOverride = '';
+  showEditor();
 }
 
 function showDetail(id) {
@@ -709,13 +849,13 @@ function showDetail(id) {
   showDialog(purchase.shop || 'Purchase details', `${purchase.reference || 'No bill number'} · ${formatDate(purchase.date)}`, `
     <div class="dialog-body">
       <div class="detail-grid">
-        ${detail('Bill total', money(purchase.total))}${detail('Amount paid', money(paidOn(purchase)))}${detail('Balance', money(balance(purchase)))}
+        ${detail('Bill total', money(purchase.total))}${detail('Recorded payments', recordedAmount(purchase))}${detail('Balance', money(balance(purchase)))}
         ${detail('Added by', purchase.addedBy)}${detail('Last edited by', purchase.editedBy || '—')}${detail('Payment status', paymentStatus(purchase))}
       </div>
       ${purchase.notes ? `<div><h3>Notes</h3><p class="section-note">${esc(purchase.notes)}</p></div>` : ''}
       <div><h3>Bill attachments</h3>${attachmentList(purchase.bills, 'bills') || '<p class="section-note">No bill files attached.</p>'}</div>
       <div class="detail-list"><h3>Products</h3>${purchase.items.map((item, index) => `<article><strong>${esc(item.name)}</strong><p>${esc(item.quantity)} ${esc(item.unit || '')}${item.price ? ` · ${money(item.price)} each` : ''}</p>${attachmentList(item.photos, `items.${index}.photos`)}</article>`).join('')}</div>
-      <div class="detail-list"><h3>Payments</h3>${purchase.payments.map((payment, index) => `<article><strong>${money(payment.amount)} · ${esc(payment.method || 'Payment')}</strong><p>${formatDate(payment.date)}${payment.reference ? ` · ${esc(payment.reference)}` : ''}</p>${attachmentList(payment.receipts, `payments.${index}.receipts`)}</article>`).join('') || '<p class="section-note">No payments recorded.</p>'}</div>
+      <div class="detail-list"><h3>Payments</h3>${purchase.payments.map((payment, index) => `<article><strong>${money(payment.amount)} · ${esc(payment.method || 'Payment')}</strong>${payment.reviewRequired ? ` ${pill('Needs review')}` : ''}<p>${formatDate(payment.date)}${payment.reference ? ` · ${esc(payment.reference)}` : ''}</p>${attachmentList(payment.receipts, `payments.${index}.receipts`)}</article>`).join('') || '<p class="section-note">No payments recorded.</p>'}</div>
     </div>
     <div class="dialog-footer">${button('Close', 'close')}${button('Edit purchase', `edit:${id}`, null, 'primary')}</div>`);
 }
@@ -723,8 +863,8 @@ function showDetail(id) {
 function openEditor(id, focusPayments = false) {
   const purchase = [...state.purchases, ...state.drafts].find((entry) => entry.id === id);
   editor = purchase ? structuredClone(purchase) : blankPurchase();
+  editorTab = focusPayments ? 'payments' : 'details';
   showEditor();
-  if (focusPayments) document.querySelector('#payment-editor').scrollIntoView({ block: 'center' });
 }
 
 function resolvePath(obj, path) {
@@ -761,10 +901,12 @@ async function showPreview(path) {
 }
 
 async function persistEditor(asDraft, trigger) {
-  if (editor.billPending) return;
+  if (editorIsReading()) return;
   captureEditor();
   const existing = state.purchases.find((purchase) => purchase.id === editor.id);
   const record = structuredClone(editor);
+  record.payments = record.payments.filter((payment) => !payment.proofPlaceholder ||
+    payment.amount || payment.method || payment.reference || payment.receipts?.length);
   record.addedBy ||= state.profile;
   if (existing) record.editedBy = state.profile;
   const next = {
@@ -883,17 +1025,22 @@ document.addEventListener('click', (event) => {
   }
   const [action, argument] = target.dataset.action.split(':');
   switch (action) {
-    case 'add': openEditor(); break;
+    case 'add': addPurchaseDialog(); break;
+    case 'manual-add': openEditor(); break;
+    case 'editor-tab': openEditorTab(argument); break;
     case 'scan': scanDialog(); break;
+    case 'scan-by-phone': openEditor(); showTransfer('bills'); break;
     case 'select-receipt': document.querySelector('#scan-files').click(); break;
     case 'sample-scan':
+      editorTab = 'details';
       editor = { ...blankPurchase(), shop: 'Green Basket', date: '2026-05-25', reference: 'GB-0218', total: '440', scan: 'sample',
         items: [{ name: 'Almond milk', quantity: '2', unit: 'cartons', price: '150' }, { name: 'Rolled oats', quantity: '1', unit: 'bag', price: '140' }] };
       showEditor();
       break;
     case 'purchase': showDetail(argument); break;
     case 'draft': openEditor(argument); break;
-    case 'edit': openEditor(argument, view === 'payments' && !dialog.open); break;
+    case 'edit': openEditor(argument); break;
+    case 'payment-edit': openEditor(argument, true); break;
     case 'save-draft': persistEditor(true, target); break;
     case 'add-item':
       captureEditor();
@@ -936,22 +1083,40 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'evidence-payment': {
-      if (!editor.payments.length) {
-        captureEditor();
-        editor.payments.push(blankPayment());
+      captureEditor();
+      let index = editor.payments.findIndex((payment) => !payment.receipts?.length);
+      if (index < 0) {
+        index = editor.payments.length;
+        editor.payments.push({ ...blankPayment(), proofPlaceholder: true });
         showEditor();
       }
-      focusAttachment('payments.0.receipts');
+      focusAttachment(`payments.${index}.receipts`);
       break;
     }
     case 'remove-payment': captureEditor(); editor.payments.splice(Number(argument), 1); showEditor(); break;
-    case 'scan-payment': scanPayment(Number(argument), target); break;
+    case 'scan-payment': scanPayment(Number(argument)); break;
+    case 'confirm-payment': confirmPayment(Number(argument)); break;
+    case 'mark-payment':
+      captureEditor();
+      if (argument !== 'unpaid' || !paidOn(editor)) {
+        editor.paymentOverride = argument === 'auto' ? '' : argument;
+        refreshPaymentSummary();
+        dialog.querySelector('#editor-payment-summary button')?.focus();
+      }
+      break;
     case 'read-attached': reviewBillFiles(editor.bills, false); break;
     case 'remove-file': {
       captureEditor();
       const path = argument.split('.');
       const index = Number(path.pop());
       resolvePath(editor, path.join('.')).splice(index, 1);
+      if (path[0] === 'payments' && !editor.payments[path[1]].receipts.length) {
+        const payment = editor.payments[path[1]];
+        if (payment.reviewRequired) {
+          payment.scanNote = 'Check and confirm any payment amount before it updates the balance.';
+          payment.receiptStatus = '';
+        }
+      }
       showEditor();
       break;
     }
@@ -993,6 +1158,11 @@ document.addEventListener('change', (event) => {
       reviewBillFiles(files);
       return;
     }
+    if (key === 'receipts') {
+      input.value = '';
+      addPaymentReceipts(Number(path[1]), files);
+      return;
+    }
     const owner = path.length ? resolvePath(editor, path.join('.')) : editor;
     owner[key] = [...(owner[key] || []), ...files];
     showEditor();
@@ -1007,6 +1177,10 @@ document.addEventListener('input', (event) => {
   }
   if (event.target.closest('#purchase-fields')) updateDuplicateWarning();
   if (event.target.matches('#purchase-fields [name="date"]')) defaultPurchaseDates.delete(editor);
+  if (event.target.matches('#purchase-fields [name="total"], [data-payment] [name="amount"]')) {
+    captureEditor();
+    refreshPaymentSummary();
+  }
 });
 
 document.addEventListener('submit', async (event) => {
@@ -1027,7 +1201,14 @@ document.addEventListener('submit', async (event) => {
       submitter.disabled = false;
     }
   }
-  if (form.id === 'purchase-form') persistEditor(false, event.submitter);
+  if (form.id === 'purchase-form') {
+    const invalid = form.querySelector(':invalid');
+    if (invalid) {
+      const section = invalid.closest('[data-editor-section]');
+      if (section) openEditorTab(section.dataset.editorSection);
+      invalid.reportValidity();
+    } else persistEditor(false, event.submitter);
+  }
   if (form.id === 'global-search') {
     search = form.elements.search.value;
     statusFilter = '';

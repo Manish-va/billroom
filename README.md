@@ -26,7 +26,9 @@ Billroom checks new bill attachments from the file picker, the receipt scanner, 
 
 Browser-based reading requires no API key. For optional OpenAI analysis on a local server, set `OPENAI_API_KEY` in `.env` and restart Billroom. For the hosted site, set it under the Render service's **Environment** settings and redeploy. The default model is [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Set `BILLROOM_RECEIPT_MODEL` to select another model with image, PDF, and structured-output support.
 
-With OpenAI analysis enabled, new bill uploads are sent to the OpenAI API for classification and extraction. For payment receipts, select **Read receipt with OpenAI** on a payment row after attaching the files.
+With OpenAI analysis enabled, Billroom sends selected bills and payment receipts to OpenAI for classification and extraction.
+
+**Add purchase** starts with **Upload a bill** or **Enter manually**. Both lead to editable Details, Items, and Payment sections. Payment proof is optional. A screenshot or PDF can be uploaded directly or sent by QR. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Check the amount and choose **Confirm payment** to include it in the balance. You can also **Mark as paid** without a receipt or return to the status calculated from recorded payments.
 
 After reading a bill with physical items, Billroom offers an optional product photo step. Choose **Skip** to continue immediately. Ride, courier, and other service rows bypass that prompt. For an undocumented purchase, choose **No bill available** to add a product photo or proof of payment, or skip both.
 
