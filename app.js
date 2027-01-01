@@ -60,6 +60,7 @@ let search = '';
 let statusFilter = '';
 let editor;
 let editorTab = 'details';
+let billBatch;
 let pendingDeletion;
 const selectedPurchases = new Set();
 let exporting = false;
@@ -544,6 +545,8 @@ function showEditor() {
         ${Object.entries(editorTabs).map(([tab, label]) => `<button type="button" class="editor-tab" data-editor-tab="${tab}" data-action="editor-tab:${tab}" aria-controls="editor-${tab}" aria-pressed="${editorTab === tab}">${label}${tab === 'payments' ? ` <span id="editor-payment-pill">${pill(paymentStatus(editor))}</span>` : ''}</button>`).join('')}
       </div>
       <div class="dialog-body">
+        ${billBatch ? `<div><p><strong>Bill ${billBatch.index + 1} of ${billBatch.groups.length}</strong></p>
+          <p class="section-note">${esc(billBatch.groups[billBatch.index].map((file) => file.name).join(', '))}</p></div>` : ''}
         <fieldset class="form-section" id="editor-details" data-editor-section="details"><legend>Purchase details</legend>
         ${editor.scan ? `<p class="notice">${esc(editor.scanNote || ({ sample: 'Sample details filled in. Review and edit the fields before saving.', live: 'Review the suggested details before saving. Blank fields need your input.', upload: 'Receipt attached. Enter the details to complete the draft.' })[editor.scan])}</p>` : ''}
         <div class="notice" id="duplicate-message" hidden></div><div class="field-grid" id="purchase-fields">
@@ -582,7 +585,7 @@ function showEditor() {
           ${editor.payments.map(paymentFields).join('')}
         </fieldset>
       </div>
-      <div class="dialog-footer">${ownDraft ? button('Delete draft', `delete-start:${editor.id}`, null, 'danger-text push-left') : ''}${!existing ? button('Save draft', 'save-draft', 'file', ownDraft ? '' : 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
+      <div class="dialog-footer">${ownDraft ? button('Delete draft', `delete-start:${editor.id}`, null, 'danger-text push-left') : ''}${!existing ? button('Save draft', 'save-draft', 'file', ownDraft ? '' : 'push-left') : ''}${billBatch ? button('Skip bill', 'skip-batch-bill') : button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
     </form>`);
   dialog.scrollTop = formTop;
   openEditorTab(editorTab);
@@ -632,7 +635,7 @@ function updateDuplicateWarning() {
 }
 
 function scanDialog() {
-  showDialog('Scan a receipt', 'Add a photo or PDF of the bill to start a purchase.', `
+  showDialog('Scan bills', 'Upload bill photos or PDFs. You can review and save each bill as a separate purchase.', `
     <div class="dialog-body"><div class="dropzone" id="receipt-dropzone">
       ${tile('upload')}<strong>Drop receipt files here</strong><p>${scanner ? 'Selected files are sent to OpenAI to suggest purchase details.' : serverMode ? 'Billroom reads receipt photos and PDFs in your browser.' : 'Attach bill photos or PDFs and enter the details manually.'}</p>
       <div class="evidence-actions">${button('Choose files', 'select-receipt', 'upload', 'primary')}${serverMode ? button('Receive via QR', 'scan-by-phone', 'qr') : ''}</div><input type="file" id="scan-files" accept="image/*,application/pdf" multiple hidden>
@@ -652,7 +655,7 @@ function addPurchaseDialog() {
   showDialog('Add purchase', 'Choose how to start. You can edit the details before saving.', `
     <div class="dialog-body purchase-options">
       <button class="purchase-option" type="button" data-action="scan">
-        ${tile('upload')}<strong>Upload a bill</strong><span>Use a photo, PDF, or phone QR code.</span>
+        ${tile('upload')}<strong>Upload bills</strong><span>Use photos, PDFs, or a phone QR code.</span>
       </button>
       <button class="purchase-option" type="button" data-action="manual-add">
         ${tile('file')}<strong>Enter manually</strong><span>Type the details and add optional proof.</span>
@@ -678,9 +681,11 @@ function abandonTransfer() {
 }
 
 function backFromTransfer() {
+  const fromScanner = transfer?.fromScanner;
   const scrollTop = transfer?.scrollTop || 0;
   abandonTransfer();
-  showEditor();
+  if (fromScanner) scanDialog();
+  else showEditor();
   dialog.scrollTop = scrollTop;
 }
 
@@ -704,7 +709,8 @@ async function pollTransfer(current) {
         return new File([bytes], name, { type });
       });
       backFromTransfer();
-      if (key === 'bills') reviewBillFiles(received);
+      if (current.fromScanner) scanFiles(received);
+      else if (key === 'bills') reviewBillFiles(received);
       else if (key === 'receipts') addPaymentReceipts(Number(parts[1]), received);
       else {
         owner[key] = [...(owner[key] || []), ...received];
@@ -722,13 +728,13 @@ async function pollTransfer(current) {
   current.timer = setTimeout(() => pollTransfer(current), 1500);
 }
 
-async function showTransfer(path) {
+async function showTransfer(path, fromScanner = false) {
   captureEditor();
-  const current = { path, scrollTop: dialog.scrollTop };
+  const current = { path, fromScanner, scrollTop: dialog.scrollTop };
   transfer = current;
   const kind = path === 'bills' ? 'bill' : path.startsWith('items.') ? 'product' : 'payment';
   const attachTo = { bill: 'Bill attachments', product: 'Product photos', payment: 'Payment receipts' }[kind];
-  const footer = `<div class="dialog-footer">${button('Back to purchase', 'receive-back')}</div>`;
+  const footer = `<div class="dialog-footer">${button(fromScanner ? 'Back to scanner' : 'Back to purchase', 'receive-back')}</div>`;
   showDialog('Receive via QR', attachTo, `<div class="dialog-body"><p role="status">Creating an upload link…</p></div>${footer}`);
   try {
     const result = await api('transfers', { kind });
@@ -768,6 +774,62 @@ async function copyTransfer() {
 function scanFiles(files) {
   const bills = usableFiles(files);
   if (!bills.length) return;
+  if (bills.length === 1) {
+    openBillScan(bills);
+    return;
+  }
+  if (bills.length > 20) {
+    notify('Choose up to 20 files at a time.');
+    return;
+  }
+  billBatch = { files: bills };
+  showDialog('Group bill files', 'Each file starts as a separate bill. Choose the same bill number for files that belong together.', `
+    <form id="bill-batch-form">
+      <div class="dialog-body">
+        <p class="notice" id="bill-batch-error" role="alert" hidden></p>
+        ${bills.map((file, index) => `<label class="field repeat-row">${esc(file.name)}
+          <select name="group">${bills.map((_, group) => `<option value="${group}" ${index === group ? 'selected' : ''}>Bill ${group + 1}</option>`).join('')}</select>
+        </label>`).join('')}
+      </div>
+      <div class="dialog-footer">${button('Cancel', 'close')}<button type="submit" class="button primary">Review bills</button></div>
+    </form>`);
+}
+
+function startBillBatch(form) {
+  const groups = new Map();
+  const choices = new FormData(form).getAll('group');
+  billBatch.files.forEach((file, index) => {
+    const choice = choices[index];
+    if (!groups.has(choice)) groups.set(choice, []);
+    groups.get(choice).push(file);
+  });
+  const bills = [...groups.values()];
+  if (bills.some((files) => files.length > 8 || (files.length > 1 &&
+      files.reduce((size, file) => size + file.size, 0) > 24 * 1024 * 1024))) {
+    const error = form.querySelector('#bill-batch-error');
+    error.textContent = 'A bill group can contain up to eight files and 24 MB. Adjust the groups or select fewer pages.';
+    error.hidden = false;
+    return;
+  }
+  billBatch = { groups: bills, index: 0, saved: 0, drafts: 0, skipped: 0, saving: false };
+  openBillScan(bills[0]);
+}
+
+function advanceBillBatch(outcome) {
+  billBatch[outcome]++;
+  billBatch.index++;
+  if (billBatch.index < billBatch.groups.length) {
+    openBillScan(billBatch.groups[billBatch.index]);
+    return;
+  }
+  const { saved, drafts, skipped } = billBatch;
+  billBatch = undefined;
+  showDialog('Finished reviewing bills', '', `
+    <div class="dialog-body"><p>${saved} saved · ${drafts} saved as drafts · ${skipped} skipped</p></div>
+    <div class="dialog-footer"><a class="button primary" href="#purchases" data-action="close">View purchases</a></div>`);
+}
+
+function openBillScan(bills) {
   editorTab = 'details';
   editor = { ...blankPurchase(), bills: serverMode ? [] : bills, date: '' };
   if (!serverMode) editor.scan = 'upload';
@@ -1060,7 +1122,8 @@ async function showPreview(path) {
 }
 
 async function persistEditor(asDraft, trigger) {
-  if (editorIsReading()) return;
+  const batch = billBatch;
+  if (editorIsReading() || batch?.saving) return;
   captureEditor();
   const existing = state.purchases.find((purchase) => purchase.id === editor.id);
   const record = structuredClone(editor);
@@ -1074,11 +1137,13 @@ async function persistEditor(asDraft, trigger) {
     drafts: [...(asDraft ? [record] : []), ...state.drafts.filter((entry) => entry.id !== record.id)],
   };
   trigger.disabled = true;
+  if (batch) batch.saving = true;
   try {
     if (serverMode) await saveServerRecord(record, asDraft);
     else await saveState(next);
     if (dialog.open) {
-      if (asDraft) dialog.close();
+      if (batch && batch === billBatch) advanceBillBatch(asDraft ? 'drafts' : 'saved');
+      else if (asDraft) dialog.close();
       else showDetail(record.id);
     }
     render();
@@ -1086,6 +1151,7 @@ async function persistEditor(asDraft, trigger) {
   } catch (error) {
     notify(serverMode ? error.message : 'Could not save this record. Browser storage may be unavailable or full.');
   } finally {
+    if (batch) batch.saving = false;
     trigger.disabled = false;
   }
 }
@@ -1188,7 +1254,7 @@ document.addEventListener('click', (event) => {
     case 'manual-add': openEditor(); break;
     case 'editor-tab': openEditorTab(argument); break;
     case 'scan': scanDialog(); break;
-    case 'scan-by-phone': openEditor(); showTransfer('bills'); break;
+    case 'scan-by-phone': showTransfer('bills', true); break;
     case 'select-receipt': document.querySelector('#scan-files').click(); break;
     case 'sample-scan':
       editorTab = 'details';
@@ -1204,6 +1270,9 @@ document.addEventListener('click', (event) => {
     case 'edit': openEditor(argument); break;
     case 'payment-edit': openEditor(argument, true); break;
     case 'save-draft': persistEditor(true, target); break;
+    case 'skip-batch-bill':
+      if (billBatch && !billBatch.saving) advanceBillBatch('skipped');
+      break;
     case 'add-item':
       captureEditor();
       editor.items.push({ name: '', quantity: '1', photos: [] });
@@ -1290,7 +1359,7 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (transfer) backFromTransfer();
       else if (pendingDeletion) cancelDeletion();
-      else dialog.close();
+      else if (!billBatch?.saving) dialog.close();
       break;
     case 'export': exportCsv(); break;
     case 'download-report': downloadReport(argument); break;
@@ -1400,6 +1469,7 @@ document.addEventListener('submit', async (event) => {
       invalid.reportValidity();
     } else persistEditor(false, event.submitter);
   }
+  if (form.id === 'bill-batch-form') startBillBatch(form);
   if (form.id === 'global-search') {
     search = form.elements.search.value;
     statusFilter = '';
@@ -1428,16 +1498,17 @@ document.addEventListener('keydown', (event) => {
   }
 });
 dialog.addEventListener('cancel', (event) => {
-  if (!transfer && !pendingDeletion) return;
+  if (!transfer && !pendingDeletion && !billBatch?.saving) return;
   event.preventDefault();
   if (transfer) backFromTransfer();
-  else cancelDeletion();
+  else if (pendingDeletion) cancelDeletion();
 });
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
     clearPreview();
     abandonTransfer();
     pendingDeletion = undefined;
+    billBatch = undefined;
   }
 });
 window.addEventListener('hashchange', render);
