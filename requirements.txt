@@ -2,3 +2,7 @@ qrcode==8.2
 psycopg[binary]>=3.2,<4
 boto3>=1.36,<2
 python-dotenv>=1,<2
+XlsxWriter>=3.2,<4
+reportlab>=4.4,<5
+pypdfium2>=5.16,<6
+pillow-heif>=1.2,<2

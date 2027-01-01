@@ -61,6 +61,8 @@ let statusFilter = '';
 let editor;
 let editorTab = 'details';
 let pendingDeletion;
+const selectedPurchases = new Set();
+let exporting = false;
 let toastTimer;
 let previewUrl;
 let previewReturn;
@@ -93,11 +95,14 @@ async function api(path, payload) {
 }
 
 function useServerState(data) {
+  if (!data.user || data.user.email !== session?.email) selectedPurchases.clear();
   session = data.user;
   authFirst = data.first;
   setupRequired = Boolean(data.setupRequired);
   scanner = Boolean(data.scanner);
   state = { purchases: data.purchases || [], drafts: data.drafts || [], profile: session?.name || '' };
+  const available = new Set(state.purchases.map((purchase) => purchase.id));
+  for (const id of selectedPurchases) if (!available.has(id)) selectedPurchases.delete(id);
 }
 
 function renderAuth(join = authFirst, message = '') {
@@ -225,9 +230,10 @@ function heading(title, description, action = '') {
   return `<div class="page-heading"><div><h1>${title}</h1><p>${description}</p></div>${action}</div>`;
 }
 
-function purchaseRow(purchase) {
+function purchaseRow(purchase, selectable) {
   const { id, shop, reference, date, addedBy, items, total, color } = purchase;
   return `<tr>
+    ${selectable ? `<td class="purchase-select"><input type="checkbox" data-select-purchase="${esc(id)}" aria-label="${esc(`Select ${shop || 'purchase'} ${reference || date}`)}" ${selectedPurchases.has(id) ? 'checked' : ''}></td>` : ''}
     <td><div class="name-cell">${tile('receipt', color)}<button type="button" class="row-link" data-action="purchase:${id}"><strong>${esc(shop || 'Untitled purchase')}</strong><small>${esc(reference || 'No bill number')}</small></button></div></td>
     <td>${formatDate(date)}</td><td>${items.length} ${items.length === 1 ? 'item' : 'items'}</td>
     <td><div class="person-cell"><span class="avatar" aria-hidden="true">${esc(initials(addedBy))}</span>${esc(addedBy)}</div></td>
@@ -236,9 +242,9 @@ function purchaseRow(purchase) {
   </tr>`;
 }
 
-function purchaseTable(purchases) {
+function purchaseTable(purchases, selectable = false) {
   if (!purchases.length) return `<div class="empty">${icon('receipt')}<p>No purchases found.</p>${button('Add purchase', 'add', 'plus', 'primary')}</div>`;
-  return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr><th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Payment</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map(purchaseRow).join('')}</tbody></table></div>`;
+  return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr>${selectable ? '<th scope="col" class="purchase-select"><input type="checkbox" id="select-visible-purchases" aria-label="Select all visible purchases"></th>' : ''}<th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Payment</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map((purchase) => purchaseRow(purchase, selectable)).join('')}</tbody></table></div>`;
 }
 
 function renderOverview() {
@@ -276,7 +282,14 @@ function renderPurchases() {
   return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
     <div class="stack">
       ${state.drafts.length ? `<section class="panel"><div class="panel-header"><h2>Drafts</h2></div><div class="filterbar">${state.drafts.map((draft) => button(draft.shop || 'Untitled draft', `draft:${draft.id}`, 'file')).join('')}</div></section>` : ''}
-      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'Needs review', 'Payment recorded', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div><div id="purchase-results">${purchaseTable(filteredPurchases())}</div></section>
+      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'Needs review', 'Payment recorded', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div>
+        ${serverMode ? `<div class="purchase-export-bar">
+          <span id="purchase-selection-count" role="status"></span>
+          ${button('Clear selection', 'clear-purchase-selection', null, 'text-button')}
+          ${button('Create Excel', 'download-report:xlsx', 'download')}
+          ${button('Create payment PDF', 'download-report:pdf', 'download')}
+        </div>` : ''}
+        <div id="purchase-results">${purchaseTable(filteredPurchases(), serverMode)}</div></section>
     </div>`;
 }
 
@@ -299,6 +312,59 @@ function render() {
   view = Object.hasOwn(nav, hash) ? hash : 'overview';
   renderChrome();
   main.innerHTML = { overview: renderOverview, purchases: renderPurchases, products: renderProducts, payments: renderPayments }[view]();
+  if (view === 'purchases') syncPurchaseSelection();
+}
+
+function syncPurchaseSelection() {
+  const counter = document.querySelector('#purchase-selection-count');
+  if (!counter) return;
+  const visible = [...main.querySelectorAll('[data-select-purchase]')];
+  for (const checkbox of visible) checkbox.checked = selectedPurchases.has(checkbox.dataset.selectPurchase);
+  const count = visible.filter((checkbox) => checkbox.checked).length;
+  const all = document.querySelector('#select-visible-purchases');
+  if (all) {
+    all.checked = count === visible.length && count > 0;
+    all.indeterminate = count > 0 && count < visible.length;
+  }
+  counter.textContent = selectedPurchases.size ? `${selectedPurchases.size} selected${count < selectedPurchases.size ? ` · ${selectedPurchases.size - count} outside this view` : ''}` :
+    'Tick purchases to export';
+  for (const control of main.querySelectorAll('[data-action^="download-report:"]')) {
+    control.disabled = exporting || !selectedPurchases.size;
+  }
+  main.querySelector('[data-action="clear-purchase-selection"]').hidden = !selectedPurchases.size;
+}
+
+function renderPurchaseResults() {
+  document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases(), serverMode);
+  syncPurchaseSelection();
+}
+
+async function downloadReport(format) {
+  if (exporting || !selectedPurchases.size) return;
+  exporting = true;
+  syncPurchaseSelection();
+  try {
+    const response = await fetch('/api/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
+      body: JSON.stringify({ ids: [...selectedPurchases], format }),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || 'Could not create the export.');
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = format === 'xlsx' ? 'billroom-purchases.xlsx' : 'billroom-payments.pdf';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    exporting = false;
+    syncPurchaseSelection();
+  }
 }
 
 function showDialog(title, subtitle, content) {
@@ -1188,6 +1254,8 @@ document.addEventListener('click', (event) => {
       else dialog.close();
       break;
     case 'export': exportCsv(); break;
+    case 'download-report': downloadReport(argument); break;
+    case 'clear-purchase-selection': selectedPurchases.clear(); syncPurchaseSelection(); break;
     case 'menu': target.setAttribute('aria-expanded', String(sidebar.classList.toggle('open'))); break;
     case 'profile': showProfile(); break;
     case 'sign-in': renderAuth(false); break;
@@ -1202,7 +1270,19 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.id === 'status-filter') {
     statusFilter = input.value;
-    document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases());
+    renderPurchaseResults();
+  }
+  if (input.id === 'select-visible-purchases') {
+    for (const purchase of filteredPurchases()) {
+      if (input.checked) selectedPurchases.add(purchase.id);
+      else selectedPurchases.delete(purchase.id);
+    }
+    syncPurchaseSelection();
+  }
+  if (input.dataset.selectPurchase) {
+    if (input.checked) selectedPurchases.add(input.dataset.selectPurchase);
+    else selectedPurchases.delete(input.dataset.selectPurchase);
+    syncPurchaseSelection();
   }
   if (input.id === 'scan-files') scanFiles(input.files);
   if (input.id === 'backup-import') importLocalRecords(input.files[0]);
@@ -1231,7 +1311,7 @@ document.addEventListener('input', (event) => {
   if (event.target.id === 'purchase-search') {
     search = event.target.value;
     topbar.querySelector('input').value = search;
-    document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases());
+    renderPurchaseResults();
   }
   if (event.target.closest('#purchase-fields')) updateDuplicateWarning();
   if (event.target.matches('#purchase-fields [name="date"]')) defaultPurchaseDates.delete(editor);

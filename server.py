@@ -23,11 +23,12 @@ from urllib.parse import quote, urlsplit
 from urllib.error import URLError
 
 from receipt_reader import ReceiptReaderError, extract_receipt
+from purchase_exports import ExportError, MAX_PURCHASES, write_excel, write_payment_pdf
 from cloud_storage import ObjectStorage, PostgresDatabase
 
 
 ROOT = Path(__file__).resolve().parent
-for dependency_folder in ("deps", "cloud-deps"):
+for dependency_folder in ("deps", "cloud-deps", "export-deps"):
     local_dependencies = ROOT / ".billroom" / dependency_folder
     if local_dependencies.is_dir():
         sys.path.insert(0, str(local_dependencies))
@@ -48,6 +49,7 @@ TRANSFER_BYTES = 24 * 1024 * 1024
 TRANSFER_LABELS = {"bill": "Bill images or PDFs", "product": "Product photos",
                    "payment": "Payment receipt images or PDFs"}
 AUTH_SLOTS = BoundedSemaphore(3)
+EXPORT_SLOT = BoundedSemaphore(1)
 FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif",
               "image/avif", "image/heic", "image/heif", "image/bmp", "image/tiff"}
 SAFE_ID = re.compile(r"[-a-zA-Z0-9_]{1,80}\Z")
@@ -505,6 +507,52 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 db.execute("DELETE FROM records WHERE id = ?", (record_id,))
         self.state(db, user)
 
+    def export_purchases(self, db, user, body):
+        ids = body.get("ids")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_PURCHASES or
+                any(not isinstance(value, str) or not SAFE_ID.fullmatch(value) for value in ids)):
+            raise Problem(400, f"Select between 1 and {MAX_PURCHASES} saved purchases to export.")
+        format_type = body.get("format")
+        if format_type not in ("xlsx", "pdf"):
+            raise Problem(400, "Choose Excel or PDF for the export.")
+        ids = list(dict.fromkeys(ids))
+        placeholders = ",".join("?" for _ in ids)
+        records = db.execute(f"""
+            SELECT records.*, author.name author_name, editor.name editor_name
+            FROM records JOIN users author ON author.id = records.author
+            LEFT JOIN users editor ON editor.id = records.editor
+            WHERE records.draft = 0 AND records.id IN ({placeholders})
+            ORDER BY records.updated DESC, records.id DESC
+        """, ids).fetchall()
+        if len(records) != len(ids):
+            raise Problem(409, "Some selected purchases are unavailable. Refresh and select them again.")
+        purchases = [record_json(row, user["id"]) for row in records]
+
+        def load_proof(record_id, file_id):
+            file = db.execute("SELECT mime, data FROM attachments WHERE id = ? AND record_id = ?",
+                              (file_id, record_id)).fetchone()
+            if not file:
+                raise OSError("Missing payment attachment")
+            data = self.server.storage.read(file_id) if self.server.storage else file["data"]
+            return data, file["mime"]
+
+        if not EXPORT_SLOT.acquire(blocking=False):
+            raise Problem(429, "Another export is running. Try again in a moment.")
+        try:
+            if format_type == "xlsx":
+                content = write_excel(purchases)
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                filename = "billroom-purchases.xlsx"
+            else:
+                content = write_payment_pdf(purchases, load_proof)
+                mime = "application/pdf"
+                filename = "billroom-payments.pdf"
+        except ExportError as error:
+            raise Problem(400, str(error)) from None
+        finally:
+            EXPORT_SLOT.release()
+        self.respond(200, content, mime, (("Content-Disposition", f'attachment; filename="{filename}"'),))
+
     def handle_route(self, method):
         host = self.headers.get("Host", "").lower()
         if host not in self.server.allowed_hosts:
@@ -560,6 +608,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 return self.save_record(db, user, body)
             if method == "POST" and path == "/api/delete":
                 return self.delete_record(db, user, body)
+            if method == "POST" and path == "/api/export":
+                return self.export_purchases(db, user, body)
             if method == "POST" and path == "/api/profile":
                 name = text(body.get("name", ""), 80)
                 if not name:

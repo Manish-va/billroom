@@ -158,6 +158,10 @@ dialog::backdrop { background: #19243882; }
 .payment-summary { padding: 10px 12px; margin: 2px 0 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
 .payment-summary-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; justify-content: space-between; }
 .payment-actions { margin: 0 0 12px; }
+.purchase-export-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 18px 13px; }
+#purchase-selection-count { margin-right: auto; color: var(--muted); font-size: 13px; }
+.purchase-select { width: 38px; text-align: center; }
+.purchase-select input[type="checkbox"] { appearance: auto; accent-color: var(--primary); width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; vertical-align: middle; cursor: pointer; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .field { display: grid; align-content: start; gap: 5px; color: #384258; font-size: 12px; font-weight: 700; }
 .field .hint { color: var(--muted); font-weight: 400; }
