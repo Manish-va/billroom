@@ -12,7 +12,7 @@ Open [Billroom](http://127.0.0.1:8000) and create the first account. That accoun
 
 Workspace members share access to purchases. Only the account that originally created a purchase or draft can delete it. Open the record and choose **Delete purchase** or **Delete draft**. Billroom asks for confirmation before removing the record and its attachments.
 
-On **Purchases**, tick the saved records you want to export. **Create Excel** downloads a workbook with Purchases, Items, and Payments sheets. **Create payment PDF** downloads the payment status and balance for the selected purchases, followed by copies of their attached payment receipts. A purchase marked paid manually still appears in the PDF when there is no receipt. Apply the **Paid** filter and use the header checkbox to select only visible paid purchases.
+On **Purchases**, tick the saved records you want to export. **Create Excel** downloads a workbook with Purchases, Items, and Payments sheets. **Create payment PDF** downloads the reimbursement status and balance for the selected purchases, followed by copies of any attached payment receipts. Use the reimbursement filter and the header checkbox to select visible purchases with the status you want.
 
 The database and attached files are stored in `.billroom/billroom.sqlite3`. Stop the server before copying the database for a backup. Use `--data-dir` to choose a different storage directory or `--port` to change the port.
 
@@ -34,9 +34,9 @@ With OpenAI analysis enabled, Billroom sends selected bills and payment receipts
 
 In **Add purchase → Upload bills**, select up to 20 photos or PDFs from your device. Each file starts as a separate bill. Give files the same bill number in **Group bill files** when they are pages of one bill. Review the bills in order and save each as a purchase or a draft, or skip it. To add pages to a purchase you are already editing, upload them from its **Details** tab.
 
-Both upload and manual entry lead to editable Details, Items, and Payment sections. Attach an optional payment screenshot or PDF on **Details**, or use the QR option on **Payment**. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Billroom compares the payment amount to the bill total minus other recorded payments, including any partial payments. Choose **Confirm payment** to record the amount. An overpayment asks for separate confirmation. You can also **Mark as paid** without a receipt or return to the status calculated from recorded payments.
+Both upload and manual entry lead to editable Details, Items, and Payment sections. Attach an optional payment screenshot or PDF on **Details**, or use the QR option on **Payment**. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Billroom compares the payment amount to the bill total minus other recorded payments, including any partial payments. Choose **Confirm payment** to record the amount. An overpayment asks for separate confirmation.
 
-New purchases with an uploaded bill start as **Paid**. You can choose **Mark as unpaid** or **Use recorded payments** in the **Payment** tab. Once you record a payment amount, Billroom uses the recorded amount to calculate the status unless you explicitly mark the purchase as paid.
+Purchases default to **Not reimbursed**. Use **Payment → Reimbursement status** to change a purchase to **Reimbursed** or back to **Not reimbursed**. Billroom treats new uploaded bills as paid when calculating balances until you record a payment amount, which then determines the balance. Reimbursement status is tracked separately.
 
 After reading a bill with physical items, Billroom offers an optional product photo step. Choose **Skip** to continue immediately. Ride, courier, and other service rows bypass that prompt. For an undocumented purchase, choose **No bill available** to add a product photo or proof of payment, or skip both.
 

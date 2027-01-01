@@ -178,6 +178,7 @@ def decode_file(file):
 
 def record_json(row, viewer_id):
     body = json.loads(row["body"])
+    body.setdefault("reimbursementStatus", "not_reimbursed")
     body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"],
                 editedBy=row["editor_name"], canDelete=row["author"] == viewer_id)
     return body
@@ -436,6 +437,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 "reference": text(record.get("reference", "")),
                 "notes": text(record.get("notes", ""), 5000),
                 "total": decimal(record.get("total", "")),
+                "reimbursementStatus": "reimbursed" if record.get("reimbursementStatus") == "reimbursed" else "not_reimbursed",
                 "paymentOverride": record["paymentOverride"] if record.get("paymentOverride") in ("paid", "unpaid", "paid_default") else "",
                 "bills": attachments(record.get("bills", [])),
                 "items": [{

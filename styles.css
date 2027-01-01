@@ -127,9 +127,8 @@ tr:last-child td { border-bottom: 0; }
 .row-link:hover strong { color: var(--primary); text-decoration: underline; }
 .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 20px; background: #edf0f6; color: #526079; font-size: 11px; font-weight: 700; }
 .pill::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.pill.paid { background: #e6f4ec; color: #236647; }
-.pill.partial { background: #fff0da; color: #8d5718; }
-.pill.unpaid { background: #fae9e7; color: #a13d38; }
+.pill.reimbursed { background: #e6f4ec; color: #236647; }
+.pill.not-reimbursed { background: #fff0da; color: #8d5718; }
 .pill.needs-review { background: #fff0da; color: #8d5718; }
 .amount { font-weight: 800; font-variant-numeric: tabular-nums; }
 .table-footer { padding: 12px 18px; border-top: 1px solid #eef0f4; color: var(--muted); font-size: 12px; }
@@ -156,7 +155,6 @@ dialog::backdrop { background: #19243882; }
 .editor-tab { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 7px; font: inherit; font-size: 13px; font-weight: 700; }
 .editor-tab[aria-pressed="true"] { color: var(--ink); border-color: #dce5fb; background: #f3f6ff; }
 .payment-summary { padding: 10px 12px; margin: 2px 0 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
-.payment-summary-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; justify-content: space-between; }
 .payment-actions { margin: 0 0 12px; }
 .purchase-export-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 18px 13px; }
 #purchase-selection-count { margin-right: auto; color: var(--muted); font-size: 13px; }

@@ -76,7 +76,6 @@ let transfer;
 const defaultPurchaseDates = new WeakSet();
 const confirmedPayments = new WeakSet();
 const rejectedBillFiles = new WeakMap();
-const paymentStatusEdited = new WeakSet();
 
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
@@ -202,15 +201,9 @@ const paidOn = (purchase) => Math.round((purchase.payments || []).reduce((sum, p
 const defaultPaid = (purchase, paid = paidOn(purchase)) => purchase.paymentOverride === 'paid_default' && !paid;
 const hasUnreviewedPayment = (purchase) => (purchase.payments || []).some((payment) =>
   payment.reviewRequired || (payment.receipts?.length && !payment.amount));
-function paymentStatus(purchase) {
-  const paid = paidOn(purchase);
-  if (purchase.paymentOverride === 'paid' || defaultPaid(purchase, paid)) return 'Paid';
-  if (!paid && purchase.paymentOverride === 'unpaid') return 'Unpaid';
-  if (purchase.total && paid >= Number(purchase.total)) return 'Paid';
-  if (paid > 0) return purchase.total ? 'Partial' : 'Payment recorded';
-  if (hasUnreviewedPayment(purchase)) return 'Needs review';
-  return purchase.total ? 'Unpaid' : 'No total';
-}
+const reimbursementOptions = { not_reimbursed: 'Not reimbursed', reimbursed: 'Reimbursed' };
+const reimbursementStatus = (purchase) => purchase.reimbursementStatus === 'reimbursed' ? 'reimbursed' : 'not_reimbursed';
+const reimbursementLabel = (purchase) => reimbursementOptions[reimbursementStatus(purchase)];
 const balance = (purchase) => {
   const paid = paidOn(purchase);
   if (purchase.paymentOverride === 'paid' || defaultPaid(purchase, paid)) return 0;
@@ -244,14 +237,14 @@ function purchaseRow(purchase, selectable) {
     <td><div class="name-cell">${tile('receipt', color)}<button type="button" class="row-link" data-action="purchase:${id}"><strong>${esc(shop || 'Unknown merchant')}</strong><small>${esc(reference || 'No bill number')}</small></button></div></td>
     <td>${formatDate(date, 'Unknown')}</td><td>${items.length} ${items.length === 1 ? 'item' : 'items'}</td>
     <td><div class="person-cell"><span class="avatar" aria-hidden="true">${esc(initials(addedBy))}</span>${esc(addedBy)}</div></td>
-    <td class="amount">${money(total)}</td><td>${pill(paymentStatus(purchase))}</td>
+    <td class="amount">${money(total)}</td><td>${pill(reimbursementLabel(purchase))}</td>
     <td>${cross(`View ${shop || 'purchase'} details`, `purchase:${id}`, 'right')}</td>
   </tr>`;
 }
 
 function purchaseTable(purchases, selectable = false) {
   if (!purchases.length) return `<div class="empty">${icon('receipt')}<p>No purchases found.</p>${button('Add purchase', 'add', 'plus', 'primary')}</div>`;
-  return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr>${selectable ? '<th scope="col" class="purchase-select"><input type="checkbox" id="select-visible-purchases" aria-label="Select all visible purchases"></th>' : ''}<th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Payment</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map((purchase) => purchaseRow(purchase, selectable)).join('')}</tbody></table></div>`;
+  return `<div class="table-scroll"><table aria-label="Purchases"><thead><tr>${selectable ? '<th scope="col" class="purchase-select"><input type="checkbox" id="select-visible-purchases" aria-label="Select all visible purchases"></th>' : ''}<th scope="col">Purchase</th><th scope="col">Date</th><th scope="col">Products</th><th scope="col">Added by</th><th scope="col">Total</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Details"></span></th></tr></thead><tbody>${purchases.map((purchase) => purchaseRow(purchase, selectable)).join('')}</tbody></table></div>`;
 }
 
 function renderOverview() {
@@ -281,7 +274,7 @@ function renderOverview() {
 function filteredPurchases() {
   return state.purchases.filter((purchase) => {
     const text = [purchase.shop, purchase.reference, purchase.addedBy, purchase.notes, ...purchase.items.map((item) => item.name)].join(' ').toLowerCase();
-    return text.includes(search.trim().toLowerCase()) && (!statusFilter || paymentStatus(purchase) === statusFilter);
+    return text.includes(search.trim().toLowerCase()) && (!statusFilter || reimbursementStatus(purchase) === statusFilter);
   });
 }
 
@@ -289,7 +282,7 @@ function renderPurchases() {
   return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
     <div class="stack">
       ${state.drafts.length ? `<section class="panel"><div class="panel-header"><h2>Drafts</h2></div><div class="filterbar">${state.drafts.map((draft) => button(draft.shop || 'Untitled draft', `draft:${draft.id}`, 'file')).join('')}</div></section>` : ''}
-      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by payment status">${['', 'Paid', 'Partial', 'Unpaid', 'Needs review', 'Payment recorded', 'No total'].map((value) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${value || 'All payment statuses'}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div>
+      <section class="panel"><div class="filterbar"><input type="search" id="purchase-search" placeholder="Filter by shop, product, bill number, or uploader" aria-label="Filter purchases" value="${esc(search)}"><select id="status-filter" aria-label="Filter by reimbursement"><option value="">All reimbursements</option>${Object.entries(reimbursementOptions).map(([value, label]) => `<option value="${value}" ${statusFilter === value ? 'selected' : ''}>${label}</option>`).join('')}</select>${button('Export CSV', 'export', 'download')}</div>
         ${serverMode ? `<div class="purchase-export-bar">
           <span id="purchase-selection-count" role="status"></span>
           ${button('Clear selection', 'clear-purchase-selection', null, 'text-button')}
@@ -306,8 +299,8 @@ function renderProducts() {
 }
 
 function renderPayments() {
-  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(paymentStatus(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
-  return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Status</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div></section>`;
+  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(reimbursementLabel(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
+  return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div></section>`;
 }
 
 function render() {
@@ -526,15 +519,7 @@ function openEditorTab(tab) {
 }
 
 function paymentSummary() {
-  const status = paymentStatus(editor);
-  return `<div class="payment-summary-line"><div><strong>Status</strong> ${pill(status)}</div>
-    <div class="evidence-actions">
-      ${status !== 'Paid' ? button('Mark as paid', 'mark-payment:paid', 'check') : ''}
-      ${status !== 'Unpaid' && !paidOn(editor) ? button('Mark as unpaid', 'mark-payment:unpaid') : ''}
-      ${editor.paymentOverride ? button('Use recorded payments', 'mark-payment:auto', null, 'text-button') : ''}
-    </div></div>
-    <p class="section-note">Balance ${money(balance(editor))} · Recorded payments ${recordedAmount(editor)}</p>
-    ${defaultPaid(editor) ? '<p class="section-note">Paid by default for this uploaded bill. Recording a payment updates the status based on the amount paid.</p>' : ''}`;
+  return `<p class="section-note">Balance ${money(balance(editor))} · Recorded payments ${recordedAmount(editor)}</p>`;
 }
 
 function editorIsReading() {
@@ -549,7 +534,7 @@ function showEditor() {
   showDialog(editorTitle(), '', `
     <form id="purchase-form" novalidate>
       <div class="editor-tabs" role="group" aria-label="Purchase sections">
-        ${Object.entries(editorTabs).map(([tab, label]) => `<button type="button" class="editor-tab" data-editor-tab="${tab}" data-action="editor-tab:${tab}" aria-controls="editor-${tab}" aria-pressed="${editorTab === tab}">${label}${tab === 'payments' ? ` <span id="editor-payment-pill">${pill(paymentStatus(editor))}</span>` : ''}</button>`).join('')}
+        ${Object.entries(editorTabs).map(([tab, label]) => `<button type="button" class="editor-tab" data-editor-tab="${tab}" data-action="editor-tab:${tab}" aria-controls="editor-${tab}" aria-pressed="${editorTab === tab}">${label}${tab === 'payments' ? ` <span id="editor-payment-pill">${pill(reimbursementLabel(editor))}</span>` : ''}</button>`).join('')}
       </div>
       <div class="dialog-body">
         ${billBatch ? `<div><p><strong>Bill ${billBatch.index + 1} of ${billBatch.groups.length}</strong></p>
@@ -588,6 +573,10 @@ function showEditor() {
           ${editor.items.map(itemFields).join('')}${button('Add item', 'add-item', 'plus')}
         </fieldset>
         <fieldset class="form-section" id="editor-payments" data-editor-section="payments"><legend>Payment</legend>
+          <label class="field">Reimbursement status
+            <select id="editor-reimbursement" name="reimbursementStatus">${Object.entries(reimbursementOptions).map(([value, label]) =>
+              `<option value="${value}" ${reimbursementStatus(editor) === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
+          </label>
           <div class="payment-summary" id="editor-payment-summary" aria-live="polite">${paymentSummary()}</div>
           <div class="evidence-actions payment-actions">
             ${button('Add payment receipt', 'evidence-payment', 'upload')}
@@ -616,6 +605,7 @@ function captureEditor() {
   const form = document.querySelector('#purchase-form');
   if (!form) return;
   Object.assign(editor, readFields(form.querySelector('#purchase-fields'), ['shop', 'date', 'reference', 'total', 'notes']));
+  editor.reimbursementStatus = form.elements.reimbursementStatus.value;
   form.querySelectorAll('[data-item]').forEach((row, index) => {
     Object.assign(editor.items[index], readFields(row, ['name', 'quantity', 'unit', 'price']));
   });
@@ -627,7 +617,7 @@ function captureEditor() {
 function refreshPaymentSummary() {
   const summary = dialog.querySelector('#editor-payment-summary');
   if (!summary) return;
-  dialog.querySelector('#editor-payment-pill').innerHTML = pill(paymentStatus(editor));
+  dialog.querySelector('#editor-payment-pill').innerHTML = pill(reimbursementLabel(editor));
   summary.innerHTML = paymentSummary();
   dialog.querySelectorAll('[data-payment-match]').forEach((line) => {
     const { message } = comparePayment(editor, editor.payments[Number(line.dataset.paymentMatch)]);
@@ -853,7 +843,7 @@ function openBillScan(bills) {
 
 function attachBills(purchase, bills) {
   if (!bills.length) return;
-  if (!purchase.bills?.length && !purchase.paymentOverride && !paymentStatusEdited.has(purchase) &&
+  if (!purchase.bills?.length && !purchase.paymentOverride &&
       !state.purchases.some((saved) => saved.id === purchase.id)) {
     purchase.paymentOverride = 'paid_default';
   }
@@ -1049,7 +1039,7 @@ function showDetail(id) {
     <div class="dialog-body">
       <div class="detail-grid">
         ${detail('Bill total', money(purchase.total))}${detail('Recorded payments', recordedAmount(purchase))}${detail('Balance', money(balance(purchase)))}
-        ${detail('Added by', purchase.addedBy)}${detail('Last edited by', purchase.editedBy || '—')}${detail('Payment status', paymentStatus(purchase))}
+        ${detail('Added by', purchase.addedBy)}${detail('Last edited by', purchase.editedBy || '—')}${detail('Reimbursement', reimbursementLabel(purchase))}
       </div>
       ${purchase.notes ? `<div><h3>Notes</h3><p class="section-note">${esc(purchase.notes)}</p></div>` : ''}
       <div><h3>Bill attachments</h3>${attachmentList(purchase.bills, 'bills') || '<p class="section-note">No bill files attached.</p>'}</div>
@@ -1213,9 +1203,9 @@ function exportCsv() {
     const text = String(value);
     return `"${/^\s*[=+@\-\t\r\n]/.test(text) ? "'" : ''}${text.replaceAll('"', '""')}"`;
   };
-  const rows = [['Shop', 'Bill number', 'Purchase date', 'Added by', 'Product', 'Quantity', 'Unit', 'Unit price']];
+  const rows = [['Shop', 'Bill number', 'Purchase date', 'Added by', 'Product', 'Quantity', 'Unit', 'Unit price', 'Reimbursement']];
   filteredPurchases().forEach((purchase) => purchase.items.forEach((item) => {
-    rows.push([purchase.shop, purchase.reference, purchase.date, purchase.addedBy, item.name, item.quantity, item.unit, item.price]);
+    rows.push([purchase.shop, purchase.reference, purchase.date, purchase.addedBy, item.name, item.quantity, item.unit, item.price, reimbursementLabel(purchase)]);
   }));
   const url = URL.createObjectURL(new Blob(['\uFEFF', rows.map((row) => row.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
@@ -1379,15 +1369,6 @@ document.addEventListener('click', (event) => {
     case 'remove-payment': captureEditor(); editor.payments.splice(Number(argument), 1); showEditor(); break;
     case 'scan-payment': scanPayment(Number(argument)); break;
     case 'confirm-payment': confirmPayment(Number(argument)); break;
-    case 'mark-payment':
-      captureEditor();
-      if (argument !== 'unpaid' || !paidOn(editor)) {
-        paymentStatusEdited.add(editor);
-        editor.paymentOverride = argument === 'auto' ? '' : argument;
-        refreshPaymentSummary();
-        dialog.querySelector('#editor-payment-summary button')?.focus();
-      }
-      break;
     case 'read-attached': reviewBillFiles(editor.bills, false); break;
     case 'remove-file': {
       captureEditor();
@@ -1436,6 +1417,10 @@ document.addEventListener('change', (event) => {
   if (input.id === 'status-filter') {
     statusFilter = input.value;
     renderPurchaseResults();
+  }
+  if (input.id === 'editor-reimbursement') {
+    captureEditor();
+    refreshPaymentSummary();
   }
   if (input.id === 'select-visible-purchases') {
     for (const purchase of filteredPurchases()) {

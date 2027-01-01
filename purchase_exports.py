@@ -34,22 +34,13 @@ def payment_summary(purchase):
     review = any(pay.get("reviewRequired") or (pay.get("receipts") and not pay.get("amount")) for pay in payments)
     override = purchase.get("paymentOverride")
     marked_paid = override == "paid" or (override == "paid_default" and not paid)
-    if marked_paid:
-        status, balance = "Paid", Decimal(0)
-    else:
-        balance = max(Decimal(0), total - paid) if total is not None else None
-        if not paid and override == "unpaid":
-            status = "Unpaid"
-        elif total is not None and paid >= total:
-            status = "Paid"
-        elif paid:
-            status = "Partial" if total is not None else "Payment recorded"
-        elif review:
-            status = "Needs review"
-        else:
-            status = "Unpaid" if total is not None else "No total"
+    balance = Decimal(0) if marked_paid else max(Decimal(0), total - paid) if total is not None else None
     recorded = None if not paid and (marked_paid or review) else paid
-    return total, recorded, balance, status
+    return total, recorded, balance
+
+
+def reimbursement_label(purchase):
+    return "Reimbursed" if purchase.get("reimbursementStatus") == "reimbursed" else "Not reimbursed"
 
 
 def filenames(files):
@@ -108,8 +99,8 @@ def write_excel(purchases):
 
         def purchase_rows():
             for purchase in purchases:
-                total, paid, balance, status = payment_summary(purchase)
-                yield (*keys(purchase), status, total, paid, balance, purchase.get("addedBy"), purchase.get("editedBy"),
+                total, paid, balance = payment_summary(purchase)
+                yield (*keys(purchase), reimbursement_label(purchase), total, paid, balance, purchase.get("addedBy"), purchase.get("editedBy"),
                        filenames(purchase.get("bills", [])), purchase.get("notes"))
 
         def item_rows():
@@ -127,7 +118,7 @@ def write_excel(purchases):
                            "Needs review" if payment.get("reviewRequired") or (payment.get("receipts") and not payment.get("amount")) else "Recorded",
                            filenames(payment.get("receipts", [])))
 
-        sheet("Purchases", (purchase_id, shop, reference, day, ("Payment status", 20, "text"),
+        sheet("Purchases", (purchase_id, shop, reference, day, ("Reimbursement", 20, "text"),
               ("Bill total (INR)", 18, "money"), ("Recorded payments (INR)", 24, "money"), ("Balance (INR)", 17, "money"),
               ("Added by", 23, "text"), ("Last edited by", 23, "text"), ("Bill file names", 34, "text"), ("Notes", 42, "text")),
               purchase_rows())
@@ -194,7 +185,7 @@ def write_payment_pdf(purchases, load_proof):
     def display_amount(value):
         return "-" if value is None else f"{value:,.2f}"
 
-    columns = ((40, "Purchase"), (224, "Status"), (328, "Total"), (407, "Recorded"), (485, "Balance"))
+    columns = ((40, "Purchase"), (224, "Reimbursement"), (328, "Total"), (407, "Recorded"), (485, "Balance"))
     for offset in range(0, len(purchases), 15):
         page("Payment report", f"{len(purchases)} selected purchase(s). Amounts in INR. Receipt images and PDF pages follow.")
         y = height - 136
@@ -204,7 +195,7 @@ def write_payment_pdf(purchases, load_proof):
             report.drawString(x, y, label)
         for purchase in purchases[offset:offset + 15]:
             y -= 35
-            total, recorded, balance, status = payment_summary(purchase)
+            total, recorded, balance = payment_summary(purchase)
             report.setStrokeColor(line)
             report.line(margin, y - 16, width - margin, y - 16)
             report.setFillColor(dark)
@@ -218,12 +209,7 @@ def write_payment_pdf(purchases, load_proof):
             report.drawString(40, y - 12, display(subline, 9, 174))
             report.setFillColor(dark)
             report.setFont("ReceiptSans", 10)
-            report.drawString(224, y, display(status, 10, 94))
-            override = purchase.get("paymentOverride")
-            if override == "paid" or (override == "paid_default" and recorded is None):
-                report.setFont("ReceiptSans", 8)
-                report.drawString(224, y - 12, "Paid by default" if override == "paid_default" else "Marked manually")
-                report.setFont("ReceiptSans", 10)
+            report.drawString(224, y, display(reimbursement_label(purchase), 10, 94))
             for end, value in zip((369, 448, 555), (total, recorded, balance)):
                 report.drawRightString(end, y, display_amount(value))
         report.showPage()
