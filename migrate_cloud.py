@@ -7,6 +7,7 @@ import os
 import sqlite3
 
 from server import ROOT, SCHEMA, ObjectStorage, database
+import workspaces
 
 
 def migrate(source_path):
@@ -25,7 +26,8 @@ def migrate(source_path):
             print("The local database has no accounts. Create the first account on the hosted site.")
             return
         records = source.execute("SELECT id, draft, body, author, editor, revision, updated FROM records").fetchall()
-        target.initialize(SCHEMA)
+        has_workspaces = source.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'").fetchone()
+        target.initialize(SCHEMA + workspaces.SCHEMA)
         with target:
             target.execute("BEGIN IMMEDIATE")
             if target.execute("SELECT 1 FROM users LIMIT 1").fetchone():
@@ -33,12 +35,24 @@ def migrate(source_path):
             target.executemany("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)", [tuple(user) for user in users])
             target.execute("SELECT setval(pg_get_serial_sequence('billroom.users', 'id'), (SELECT MAX(id) FROM users))")
             target.executemany("INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?)", [tuple(record) for record in records])
+            target.execute("DELETE FROM workspaces WHERE id = 'robotics' AND owner_id IS NULL")
+            if has_workspaces:
+                for table, columns in (
+                    ("workspaces", "id, name, owner_id, kind"),
+                    ("workspace_members", "workspace_id, user_id"),
+                    ("workspace_records", "record_id, workspace_id"),
+                    ("verified_email_accounts", "user_id, email"),
+                ):
+                    rows = source.execute(f"SELECT {columns} FROM {table}").fetchall()
+                    values = ", ".join("?" for _ in columns.split(","))
+                    target.executemany(f"INSERT INTO {table} ({columns}) VALUES ({values})", [tuple(row) for row in rows])
             count = 0
             for file in source.execute("SELECT id, record_id, name, mime, data FROM attachments ORDER BY id"):
                 storage.upload(file["id"], file["mime"], file["data"])
                 target.execute("INSERT INTO attachments VALUES (?, ?, ?, ?, ?)",
                                (file["id"], file["record_id"], file["name"], file["mime"], b""))
                 count += 1
+        workspaces.initialize_workspaces(target)
     print(f"Copied {len(users)} accounts, {len(records)} purchase records and {count} attachments.")
 
 

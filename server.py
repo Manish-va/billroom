@@ -25,6 +25,7 @@ from urllib.error import URLError
 from receipt_reader import ReceiptReaderError, extract_receipt
 from purchase_exports import ExportError, MAX_PURCHASES, write_excel, write_payment_pdf
 from cloud_storage import ObjectStorage, PostgresDatabase
+import workspaces
 
 
 ROOT = Path(__file__).resolve().parent
@@ -179,8 +180,9 @@ def decode_file(file):
 def record_json(row, viewer_id):
     body = json.loads(row["body"])
     body.setdefault("reimbursementStatus", "not_reimbursed")
+    own = row["author"] == viewer_id
     body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"],
-                editedBy=row["editor_name"], canDelete=row["author"] == viewer_id)
+                editedBy=row["editor_name"], canEdit=own, canDelete=own)
     return body
 
 
@@ -244,16 +246,18 @@ class BillroomHandler(BaseHTTPRequestHandler):
 
     def register(self, db, body):
         name = text(body.get("name", ""), 80)
-        email = text(body.get("email", ""), 160).lower()
+        email = workspaces.normalize_email(text(body.get("email", ""), 160))
         password = body.get("password", "")
         invite = text(body.get("invite", ""), 100)
-        if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        if not name or not email:
             raise Problem(400, "Enter your name and a valid email.")
         if not isinstance(password, str) or not 12 <= len(password) <= 160:
             raise Problem(400, "Use a password between 12 and 160 characters.")
         now = int(time.time())
         salt = secrets.token_hex(16)
         hashed = password_hash(password, salt)
+        cookie = None
+        workspace_id = ""
         with db:
             db.execute("BEGIN IMMEDIATE")
             first = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
@@ -261,18 +265,62 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 setup_token = text(body.get("setupToken", ""), 160)
                 if not hmac.compare_digest(setup_token.encode(), self.server.setup_token.encode()):
                     raise Problem(403, "Enter the workspace setup code from the deployment settings.")
-            if not first:
-                removed = db.execute("DELETE FROM invites WHERE token = ? AND expires > ?", (digest(invite), now))
-                if removed.rowcount != 1:
-                    raise Problem(403, "A valid workspace invite is required.")
-            new_user = db.execute("""
-                INSERT INTO users (name, email, salt, password, owner) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (email) DO NOTHING RETURNING id
-            """, (name, email, salt, hashed, int(first))).fetchone()
-            if not new_user:
-                raise Problem(409, "That email already has an account.")
-            cookie = self.create_session(db, new_user["id"])
-        self.json_response(201, {"ok": True}, (cookie,))
+            if self.consume_email_code(db, body, email, "signup"):
+                if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+                    raise Problem(409, "That email already has an account. Sign in to continue.")
+                new_user = db.execute("""
+                    INSERT INTO users (name, email, salt, password, owner) VALUES (?, ?, ?, ?, ?) RETURNING id
+                """, (name, email, salt, hashed, int(first))).fetchone()
+                user_id = new_user["id"]
+                workspaces.note_verified_email(db, user_id, email)
+                workspaces.add_personal_workspace(db, user_id)
+                if first:
+                    db.execute("UPDATE workspaces SET owner_id = ? WHERE id = 'robotics'", (user_id,))
+                    workspaces.add_member(db, "robotics", user_id)
+                if invite:
+                    workspace_id = self.claim_invite(db, invite, email, user_id, now)
+                cookie = self.create_session(db, user_id)
+        if not cookie:
+            raise Problem(400, "The verification code is incorrect or expired. Request a new code if needed.")
+        self.json_response(201, {"ok": True, "workspace": workspace_id}, (cookie,))
+
+    def send_code(self, db, email, purpose):
+        if not email:
+            raise Problem(400, "Enter a valid email address.")
+        if not workspaces.mail_configured():
+            raise Problem(503, "Verification email is unavailable until the email sender is configured.")
+        challenge, code = workspaces.prepare_code(db, email, purpose)
+        if not challenge:
+            raise Problem(429, "Too many email code requests. Wait before trying again.")
+        try:
+            workspaces.send_email_code(email, code)
+        except (OSError, ValueError):
+            with db:
+                db.execute("DELETE FROM email_codes WHERE challenge = ?", (challenge,))
+            raise Problem(502, "Could not send the verification email. Try again in a minute.") from None
+        self.json_response(200, {"challenge": challenge})
+
+    def consume_email_code(self, db, body, email, purpose):
+        challenge = text(body.get("challenge", ""), 80)
+        code = text(body.get("otp", ""), 16)
+        return bool(workspaces.mail_configured() and re.fullmatch(r"[0-9]{6}", code) and
+                    workspaces.consume_code(db, challenge, code, email, purpose))
+
+    def claim_invite(self, db, code, email, user_id, now):
+        invite = db.execute("""DELETE FROM workspace_invites
+            WHERE token = ? AND email = ? AND expires > ? RETURNING workspace_id""",
+                            (digest(code), email, now)).fetchone()
+        if not invite:
+            raise Problem(403, "This invite has expired or was issued to a different email.")
+        workspaces.add_member(db, invite["workspace_id"], user_id)
+        return invite["workspace_id"]
+
+    def workspace_context(self, db, user, requested=""):
+        available = workspaces.memberships(db, user["id"])
+        current = next((item for item in available if item["id"] == requested), None) if requested else next(iter(available), None)
+        if not current:
+            raise Problem(403, "You do not have access to this workspace.")
+        return current
 
     def login(self, db, body):
         email = text(body.get("email", ""), 160).lower()
@@ -291,16 +339,24 @@ class BillroomHandler(BaseHTTPRequestHandler):
         if user is None:
             first = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
             self.json_response(200, {"user": None, "first": first,
-                                     "setupRequired": bool(first and self.server.setup_token)})
+                                     "setupRequired": bool(first and self.server.setup_token),
+                                     "emailConfigured": workspaces.mail_configured()})
             return
+        workspace = self.workspace
         records = db.execute("""
             SELECT records.*, author.name author_name, editor.name editor_name FROM records
+            JOIN workspace_records ON record_id = records.id
             JOIN users author ON author.id = records.author
             LEFT JOIN users editor ON editor.id = records.editor
+            WHERE workspace_id = ? AND (draft = 0 OR records.author = ?)
             ORDER BY updated DESC, records.id DESC
-        """).fetchall()
+        """, (workspace["id"], user["id"])).fetchall()
         self.json_response(200, {
-            "user": {"name": user["name"], "email": user["email"], "owner": bool(user["owner"])},
+            "user": {"name": user["name"], "email": user["email"], "verified": workspaces.verified_email(db, user)},
+            "workspace": workspace["id"],
+            "workspaces": [{"id": item["id"], "name": item["name"], "kind": item["kind"],
+                            "owner": item["owner_id"] == user["id"]} for item in workspaces.memberships(db, user["id"])],
+            "emailConfigured": workspaces.mail_configured(),
             "purchases": [record_json(row, user["id"]) for row in records if not row["draft"]],
             "drafts": [record_json(row, user["id"]) for row in records if row["draft"]],
             "scanner": bool(os.environ.get("OPENAI_API_KEY")),
@@ -336,6 +392,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 raise Problem(429, "Too many active upload links. Close an existing transfer or wait for it to expire.")
             db.execute("INSERT INTO transfers (token, session, kind, expires) VALUES (?, ?, ?, ?)",
                        (digest(token), owner, kind, expires))
+            db.execute("INSERT INTO workspace_transfers (token, workspace_id) VALUES (?, ?)",
+                       (digest(token), self.workspace["id"]))
         self.json_response(201, {"token": token, "url": url, "expires": expires,
                                  "qr": base64.b64encode(image.getvalue()).decode()})
 
@@ -374,6 +432,9 @@ class BillroomHandler(BaseHTTPRequestHandler):
 
     def transfer_owner(self, db, token, method):
         row = self.find_transfer(db, token, owned=True)
+        if not db.execute("SELECT 1 FROM workspace_transfers WHERE token = ? AND workspace_id = ?",
+                          (row["token"], self.workspace["id"])).fetchone():
+            raise Problem(404, "This upload link has expired or was cancelled.")
         if method == "POST":
             with db:
                 db.execute("DELETE FROM transfers WHERE token = ?", (row["token"],))
@@ -402,13 +463,18 @@ class BillroomHandler(BaseHTTPRequestHandler):
         storage = self.server.storage
         with db:
             db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT * FROM records WHERE id = ?", (record_id,)).fetchone()
+            existing = db.execute("""SELECT records.*, workspace_id FROM records
+                JOIN workspace_records ON record_id = records.id WHERE records.id = ?""", (record_id,)).fetchone()
+            if existing and (existing["workspace_id"] != self.workspace["id"] or existing["author"] != user["id"]):
+                raise Problem(403, "Only the creator can edit this purchase in its workspace.")
             revision = existing["revision"] if existing else 0
             if payload.get("revision") != revision or (existing and not existing["draft"] and draft):
                 raise Problem(409, "This purchase was updated elsewhere. Refresh before making changes.")
             if not existing:
                 db.execute("INSERT INTO records VALUES (?, ?, '{}', ?, NULL, 0, ?)",
                            (record_id, int(draft), user["id"], int(time.time())))
+                db.execute("INSERT INTO workspace_records (record_id, workspace_id) VALUES (?, ?)",
+                           (record_id, self.workspace["id"]))
 
             def attachments(files):
                 output = []
@@ -493,7 +559,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
             raise Problem(400, "Invalid purchase ID.")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            record = db.execute("SELECT author, revision FROM records WHERE id = ?", (record_id,)).fetchone()
+            record = db.execute("""SELECT author, revision FROM records JOIN workspace_records ON record_id = id
+                WHERE id = ? AND workspace_id = ?""", (record_id, self.workspace["id"])).fetchone()
             if record:
                 if record["author"] != user["id"]:
                     raise Problem(403, "Only the purchase creator can delete it.")
@@ -523,9 +590,10 @@ class BillroomHandler(BaseHTTPRequestHandler):
             SELECT records.*, author.name author_name, editor.name editor_name
             FROM records JOIN users author ON author.id = records.author
             LEFT JOIN users editor ON editor.id = records.editor
-            WHERE records.draft = 0 AND records.id IN ({placeholders})
+            JOIN workspace_records ON record_id = records.id
+            WHERE workspace_id = ? AND records.draft = 0 AND records.id IN ({placeholders})
             ORDER BY records.updated DESC, records.id DESC
-        """, ids).fetchall()
+        """, [self.workspace["id"], *ids]).fetchall()
         if len(records) != len(ids):
             raise Problem(409, "Some selected purchases are unavailable. Refresh and select them again.")
         purchases = [record_json(row, user["id"]) for row in records]
@@ -585,19 +653,56 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 return self.transfer_guest(db, path, method, body)
             if method == "POST" and path == "/api/register":
                 return self.register(db, body)
+            if method == "POST" and path == "/api/register/code":
+                return self.send_code(db, workspaces.normalize_email(text(body.get("email", ""), 160)), "signup")
             if method == "POST" and path == "/api/login":
                 return self.login(db, body)
             user = self.current_user(db)
-            if method == "GET" and path == "/api/state":
+            if method == "GET" and path == "/api/state" and not user:
                 return self.state(db, user)
             if not user:
                 raise Problem(401, "Sign in to continue.")
+            self.workspace = self.workspace_context(db, user, self.headers.get("X-Billroom-Workspace", ""))
+            if method == "GET" and path == "/api/state":
+                return self.state(db, user)
+            if method == "POST" and path == "/api/workspaces/create":
+                name = text(body.get("name", ""), 80)
+                if not name:
+                    raise Problem(400, "Enter a workspace name.")
+                workspace_id = secrets.token_urlsafe(18)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    count = db.execute("SELECT COUNT(*) AS count FROM workspaces WHERE owner_id = ? AND kind = 'shared'",
+                                       (user["id"],)).fetchone()["count"]
+                    if count >= 20:
+                        raise Problem(400, "You can own up to 20 shared workspaces.")
+                    workspaces.create_workspace(db, workspace_id, name, user["id"], "shared")
+                self.workspace = self.workspace_context(db, user, workspace_id)
+                return self.state(db, user)
+            if method == "POST" and path == "/api/account/email-code":
+                return self.send_code(db, user["email"], "account")
+            if method == "POST" and path == "/api/workspaces/join":
+                code = text(body.get("invite", ""), 100)
+                workspace_id = None
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if workspaces.verified_email(db, user) or self.consume_email_code(db, body, user["email"], "account"):
+                        workspaces.note_verified_email(db, user["id"], user["email"])
+                        workspace_id = self.claim_invite(db, code, user["email"], user["id"], int(time.time()))
+                if not workspace_id:
+                    raise Problem(400, "Verify your email with the code sent to your inbox before joining.")
+                self.workspace = self.workspace_context(db, user, workspace_id)
+                return self.state(db, user)
             if method == "POST" and path == "/api/transfers":
                 return self.create_transfer(db, body)
             if path.startswith("/api/transfers/"):
                 return self.transfer_owner(db, path.rsplit("/", 1)[-1], method)
             if method == "GET" and path.startswith("/api/files/"):
-                file = db.execute("SELECT * FROM attachments WHERE id = ?", (path.rsplit("/", 1)[-1],)).fetchone()
+                file = db.execute("""
+                    SELECT attachments.* FROM attachments JOIN records ON records.id = attachments.record_id
+                    JOIN workspace_records ON workspace_records.record_id = records.id
+                    WHERE attachments.id = ? AND workspace_id = ? AND (records.draft = 0 OR records.author = ?)
+                """, (path.rsplit("/", 1)[-1], self.workspace["id"], user["id"])).fetchone()
                 if not file:
                     raise Problem(404, "File not found.")
                 disposition = "inline; filename*=UTF-8''" + quote(file["name"], safe="")
@@ -620,13 +725,19 @@ class BillroomHandler(BaseHTTPRequestHandler):
                     db.execute("UPDATE users SET name = ? WHERE id = ?", (name, user["id"]))
                 return self.state(db, self.current_user(db))
             if method == "POST" and path == "/api/invite":
-                if not user["owner"]:
-                    raise Problem(403, "Only the workspace owner can create an invite.")
+                if self.workspace["owner_id"] != user["id"] or self.workspace["kind"] != "shared":
+                    raise Problem(403, "Only a shared workspace owner can create an invite.")
+                email = workspaces.normalize_email(text(body.get("email", ""), 160))
+                if not email:
+                    raise Problem(400, "Enter a valid email address for the invite.")
                 code = secrets.token_urlsafe(18)
                 now = int(time.time())
                 with db:
-                    db.execute("DELETE FROM invites WHERE expires <= ?", (now,))
-                    db.execute("INSERT INTO invites VALUES (?, ?)", (digest(code), now + 24 * 3600))
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("DELETE FROM workspace_invites WHERE expires <= ? OR (workspace_id = ? AND email = ?)",
+                               (now, self.workspace["id"], email))
+                    db.execute("INSERT INTO workspace_invites VALUES (?, ?, ?, ?)",
+                               (digest(code), self.workspace["id"], email, now + 24 * 3600))
                 return self.json_response(201, {"code": code})
             if method == "POST" and path == "/api/logout":
                 with db:
@@ -728,7 +839,8 @@ def main():
             storage.check()
             db_path = os.environ["BILLROOM_DATABASE_URL"]
             with closing(database(db_path)) as db:
-                db.initialize(SCHEMA)
+                db.initialize(SCHEMA + workspaces.SCHEMA)
+                workspaces.initialize_workspaces(db)
         except Exception:
             args.error("Could not initialize PostgreSQL or the private storage bucket. Check the connection settings.")
     else:
@@ -738,13 +850,14 @@ def main():
             pass
         else:
             local_settings = dotenv_values(ROOT / ".env")
-            for key in ("OPENAI_API_KEY", "BILLROOM_RECEIPT_MODEL"):
+            for key in ("OPENAI_API_KEY", "BILLROOM_RECEIPT_MODEL", "BILLROOM_RESEND_API_KEY", "BILLROOM_EMAIL_FROM"):
                 if local_settings.get(key):
                     os.environ.setdefault(key, local_settings[key])
         options.data_dir.mkdir(parents=True, exist_ok=True)
         db_path = options.data_dir / "billroom.sqlite3"
         with closing(database(db_path)) as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + workspaces.SCHEMA)
+            workspaces.initialize_workspaces(db)
     lan_ip = None
     if options.lan_ip:
         try:

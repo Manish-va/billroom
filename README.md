@@ -8,9 +8,13 @@ Billroom stores purchases, products, payments, and their attachments in one shar
 python server.py
 ```
 
-Open [Billroom](http://127.0.0.1:8000) and create the first account. That account owns the workspace. From **Account settings**, create a one-use invite code for another person. A signed-in account supplies the name shown on a new purchase or edit.
+Open [Billroom](http://127.0.0.1:8000) and create an account with an emailed verification code. The first account owns **Robotics**. The workspace button in the sidebar switches between **Personal**, **Robotics** if you are a member, and any other shared workspaces you create or join.
 
-Workspace members share access to purchases. Only the account that originally created a purchase or draft can delete it. Open the record and choose **Delete purchase** or **Delete draft**. Billroom asks for confirmation before removing the record and its attachments.
+**Personal** is visible only to your account. Members of a shared workspace can view its saved purchases and attachments. Only the creator can edit or delete a purchase, and drafts are visible only to their creator. To invite someone, open the workspace menu while in a shared workspace you own, enter their email, and share the invite link. The link is single-use, expires after 24 hours, and can only be accepted by an account verified at that email. Existing purchases from the original Billroom workspace are grouped under **Robotics**, with the original members retaining access.
+
+### Verification emails
+
+Set `BILLROOM_RESEND_API_KEY` to a Resend sending key and `BILLROOM_EMAIL_FROM` to an address on a verified sending domain, such as `Billroom <receipts@example.com>`. For Render, add both values under the service's **Environment** tab. For local use, add them to the ignored `.env` file. Existing accounts can still sign in before email delivery is configured. [Resend sending domains](https://resend.com/docs/dashboard/domains/introduction)
 
 On **Purchases**, tick the saved records you want to export. **Create Excel** downloads a workbook with Purchases, Items, and Payments sheets. **Create payment PDF** downloads the reimbursement status and balance for the selected purchases, followed by copies of any attached payment receipts. Use the reimbursement filter and the header checkbox to select visible purchases with the status you want.
 

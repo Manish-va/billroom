@@ -71,6 +71,18 @@ let previewUrl;
 let previewReturn;
 const serverMode = location.protocol !== 'file:';
 let session;
+let workspaceId = '';
+let workspaces = [];
+let emailConfigured = false;
+let pendingInvite = '';
+function readInviteFragment() {
+  const match = location.hash.match(/^#invite=([a-zA-Z0-9_-]{1,100})$/);
+  if (!match) return false;
+  pendingInvite = match[1];
+  history.replaceState(null, '', '#overview');
+  return true;
+}
+readInviteFragment();
 let scanner = false;
 let authFirst = false;
 let setupRequired = false;
@@ -79,10 +91,15 @@ const defaultPurchaseDates = new WeakSet();
 const confirmedPayments = new WeakSet();
 const rejectedBillFiles = new WeakMap();
 
-async function api(path, payload) {
-  const options = payload === undefined ? {} : {
+function workspaceHeaders(id = workspaceId) {
+  return id ? { 'X-Billroom-Workspace': id } : {};
+}
+
+async function api(path, payload, id = workspaceId) {
+  const headers = workspaceHeaders(id);
+  const options = payload === undefined ? { headers } : {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
+    headers: { ...headers, 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
     body: JSON.stringify(payload),
   };
   const response = await fetch('/api/' + path, options);
@@ -90,6 +107,7 @@ async function api(path, payload) {
   if (!response.ok) {
     if (response.status === 401 && session) {
       session = null;
+      workspaceId = '';
       dialog.close();
       renderAuth();
     }
@@ -99,35 +117,60 @@ async function api(path, payload) {
 }
 
 function useServerState(data) {
-  if (!data.user || data.user.email !== session?.email) selectedPurchases.clear();
+  if (data.workspace !== workspaceId || data.user?.email !== session?.email) {
+    selectedPurchases.clear();
+    search = '';
+    statusFilter = '';
+    for (const list of Object.keys(listPages)) listPages[list] = 1;
+  }
   session = data.user;
+  workspaceId = data.workspace || '';
+  workspaces = data.workspaces || [];
+  emailConfigured = Boolean(data.emailConfigured);
   authFirst = data.first;
   setupRequired = Boolean(data.setupRequired);
   scanner = Boolean(data.scanner);
   state = { purchases: data.purchases || [], drafts: data.drafts || [], profile: session?.name || '' };
   const available = new Set(state.purchases.map((purchase) => purchase.id));
   for (const id of selectedPurchases) if (!available.has(id)) selectedPurchases.delete(id);
+  if (session && workspaceId) {
+    try { sessionStorage.setItem(`billroom-workspace:${session.email}`, workspaceId); } catch { /* optional persistence */ }
+  }
+}
+
+async function loadWorkspaceState(preferred = '') {
+  const data = await api('state', undefined, preferred);
+  if (!preferred && data.user) {
+    let remembered;
+    try { remembered = sessionStorage.getItem(`billroom-workspace:${data.user.email}`); } catch { /* optional persistence */ }
+    if (remembered !== data.workspace && data.workspaces.some((item) => item.id === remembered)) {
+      return api('state', undefined, remembered);
+    }
+  }
+  return data;
 }
 
 function renderAuth(join = authFirst, message = '') {
   sidebar.hidden = true;
   topbar.hidden = true;
   main.classList.add('auth-main');
-  const title = authFirst ? 'Create your workspace' : join ? 'Join your workspace' : 'Sign in to Billroom';
+  const title = join ? 'Create your Billroom account' : 'Sign in to Billroom';
   main.innerHTML = `<section class="auth-card">
     <div class="brand auth-brand"><span class="brand-mark">${icon('receipt')}</span>Billroom</div>
     <h1>${title}</h1>
-    <p class="section-note">${join ? 'Save and share your purchase records with your workspace.' : 'Open your purchases, bills, and payment records.'}</p>
+    ${pendingInvite ? '<p class="section-note">Use the email address that received your workspace invite.</p>' : ''}
     <form id="auth-form" data-join="${join}" class="stack">
       ${join ? field('Display name', 'name', '', 'required maxlength="80" autocomplete="name"') : ''}
       ${field('Email', 'email', '', 'required type="email" maxlength="160" autocomplete="email"')}
       ${field('Password', 'password', '', `required type="password" maxlength="160" autocomplete="${join ? 'new-password' : 'current-password'}" ${join ? 'minlength="12"' : ''}`)}
       ${join && setupRequired ? field('Workspace setup code', 'setupToken', '', 'required maxlength="160" autocomplete="off"') : ''}
-      ${join && !authFirst ? field('Invite code', 'invite', '', 'required maxlength="100"') : ''}
+      ${join && !authFirst ? field('Workspace invite code (optional)', 'invite', pendingInvite, 'maxlength="100"') : ''}
+      ${join ? `<div>${emailConfigured ? button('Send email code', 'signup-code') : '<p class="notice">Email sign-up will open when a verification sender is configured.</p>'}</div>
+        <div data-email-code hidden>${field('Email verification code', 'otp', '', 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"')}</div>` : ''}
       <p class="notice" role="alert" id="auth-message" ${message ? '' : 'hidden'}>${esc(message)}</p>
-      <button type="submit" class="button primary">${authFirst ? 'Create workspace' : join ? 'Join workspace' : 'Sign in'}</button>
+      <button type="submit" class="button primary" ${join ? 'disabled' : ''}>${join ? 'Create account' : 'Sign in'}</button>
     </form>
-    ${authFirst ? '' : button(join ? 'Back to sign in' : 'I have an invite code', join ? 'sign-in' : 'join', null, 'text-button')}
+    ${authFirst ? '' : button(join ? 'Back to sign in' : 'Create account', join ? 'sign-in' : 'join', null, 'text-button')}
     </section>`;
 }
 
@@ -157,10 +200,12 @@ async function encodeRecord(record) {
   return { ...record, bills, items, payments };
 }
 
-async function saveServerRecord(record, draft, revision = record.revision || 0) {
+async function saveServerRecord(record, draft, revision = record.revision || 0, id = workspaceId) {
+  const email = session?.email;
   const encoded = await encodeRecord(record);
-  const data = await api('save', { id: record.id, revision, draft, record: encoded });
-  useServerState(data);
+  if (session?.email !== email) throw new Error('Sign in again before saving this purchase.');
+  const data = await api('save', { id: record.id, revision, draft, record: encoded }, id);
+  if (workspaceId === id && session?.email === email) useServerState(data);
 }
 
 function openDatabase() {
@@ -218,12 +263,13 @@ const recordedAmount = (purchase) => {
 const pill = (status) => `<span class="pill ${status.toLowerCase().replaceAll(' ', '-')}">${esc(status)}</span>`;
 
 function renderChrome() {
+  const current = workspaces.find((item) => item.id === workspaceId);
   sidebar.innerHTML = `
     <a class="brand" href="#overview"><span class="brand-mark">${icon('receipt')}</span>Billroom</a>
-    <div class="workspace"><span class="workspace-icon">${icon('briefcase')}</span> My workspace</div>
+    ${current ? `<button type="button" class="workspace" data-action="workspaces" aria-label="Switch or manage workspaces"><span class="workspace-icon">${icon('briefcase')}</span><span>${esc(current.name)}</span>${icon('more')}</button>` : '<div class="workspace">My workspace</div>'}
     <p class="nav-caption">Workspace</p>
     <nav class="nav-links">${Object.entries(nav).map(([id, entry]) => `<a class="nav-link" href="#${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(entry.icon)}${entry.label}</a>`).join('')}</nav>
-    <div class="sidebar-bottom"><button type="button" class="profile" data-action="profile" aria-label="Account settings"><span class="avatar">${esc(initials(state.profile))}</span><span><strong>${esc(state.profile)}</strong><small>${session ? (session.owner ? 'Workspace owner' : 'Workspace member') : 'Local profile'}</small></span>${icon('more')}</button></div>`;
+    <div class="sidebar-bottom"><button type="button" class="profile" data-action="profile" aria-label="Account settings"><span class="avatar">${esc(initials(state.profile))}</span><span><strong>${esc(state.profile)}</strong><small>${current?.kind === 'personal' ? 'Personal workspace' : current?.owner ? 'Workspace owner' : session ? 'Workspace member' : 'Local profile'}</small></span>${icon('more')}</button></div>`;
   topbar.innerHTML = `<div class="crumb"><button class="button icon-button mobile-menu" type="button" data-action="menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">${icon('menu')}</button><span>Workspace</span>${icon('right')}<strong>${nav[view].label}</strong></div>
     <div class="top-actions"><form class="searchbox" id="global-search" role="search">${icon('search')}<input type="search" name="search" autocomplete="off" placeholder="Search purchases" aria-label="Search purchases" value="${esc(search)}"><kbd aria-hidden="true">/</kbd></form></div>`;
 }
@@ -333,7 +379,7 @@ function renderProducts() {
 
 function renderPayments() {
   const { entries, footer } = paginate('payments', state.purchases, 'purchases');
-  const rows = entries.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(reimbursementLabel(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
+  const rows = entries.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(reimbursementLabel(purchase))}</td><td>${(!serverMode || purchase.canEdit) ? button('Edit payments', `payment-edit:${purchase.id}`) : button('View', `purchase:${purchase.id}`)}</td></tr>`).join('');
   return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div>${footer}</section>`;
 }
 
@@ -389,7 +435,7 @@ async function downloadReport(format) {
   try {
     const response = await fetch('/api/export', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
+      headers: { ...workspaceHeaders(), 'Content-Type': 'application/json', 'X-Billroom-Request': '1' },
       body: JSON.stringify({ ids: [...selectedPurchases], format }),
     });
     if (!response.ok) {
@@ -895,7 +941,7 @@ function attachBills(purchase, bills) {
 
 async function attachmentFile(file) {
   if (!file.id) return file;
-  const response = await fetch('/api/files/' + encodeURIComponent(file.id));
+  const response = await fetch('/api/files/' + encodeURIComponent(file.id), { headers: workspaceHeaders() });
   if (!response.ok) throw new Error('The attachment could not be opened.');
   return new File([await response.blob()], file.name, { type: file.type });
 }
@@ -1089,7 +1135,7 @@ function showDetail(id) {
       <div class="detail-list"><h3>Products</h3>${purchase.items.map((item, index) => `<article><strong>${esc(item.name)}</strong><p>${esc(item.quantity)} ${esc(item.unit || '')}${item.price ? ` · ${money(item.price)} each` : ''}</p>${attachmentList(item.photos, `items.${index}.photos`)}</article>`).join('')}</div>
       <div class="detail-list"><h3>Payments</h3>${purchase.payments.map((payment, index) => `<article><strong>${money(payment.amount)} · ${esc(payment.method || 'Payment')}</strong>${payment.reviewRequired ? ` ${pill('Needs review')}` : ''}<p>${formatDate(payment.date)}${payment.reference ? ` · ${esc(payment.reference)}` : ''}</p>${attachmentList(payment.receipts, `payments.${index}.receipts`)}</article>`).join('') || '<p class="section-note">No payments recorded.</p>'}</div>
     </div>
-    <div class="dialog-footer">${purchase.canDelete ? button('Delete purchase', `delete-start:${id}`, null, 'danger-text push-left') : ''}${button('Close', 'close')}${button('Edit purchase', `edit:${id}`, null, 'primary')}</div>`);
+    <div class="dialog-footer">${purchase.canDelete ? button('Delete purchase', `delete-start:${id}`, null, 'danger-text push-left') : ''}${button('Close', 'close')}${!serverMode || purchase.canEdit ? button('Edit purchase', `edit:${id}`, null, 'primary') : ''}</div>`);
 }
 
 function startDeletion(id) {
@@ -1142,6 +1188,10 @@ async function confirmDeletion() {
 
 function openEditor(id, focusPayments = false) {
   const purchase = [...state.purchases, ...state.drafts].find((entry) => entry.id === id);
+  if (serverMode && id && !purchase?.canEdit) {
+    if (purchase) showDetail(id);
+    return;
+  }
   editor = purchase ? structuredClone(purchase) : blankPurchase();
   editor.payments.filter((payment) => Number(payment.amount) > 0 && !payment.reviewRequired)
     .forEach((payment) => confirmedPayments.add(payment));
@@ -1277,6 +1327,7 @@ async function exportLocalRecords() {
 
 async function importLocalRecords(file) {
   if (!file) return;
+  const id = workspaceId;
   try {
     const backup = JSON.parse(await file.text());
     if (backup.format !== 'billroom-local-v1' || !Array.isArray(backup.records)) {
@@ -1285,7 +1336,8 @@ async function importLocalRecords(file) {
     let count = 0;
     for (const { record, draft } of backup.records) {
       if ([...state.purchases, ...state.drafts].some((entry) => entry.id === record.id)) continue;
-      await saveServerRecord(record, draft, 0);
+      if (workspaceId !== id) break;
+      await saveServerRecord(record, draft, 0, id);
       count += 1;
     }
     render();
@@ -1301,7 +1353,6 @@ function showProfile() {
     <form id="profile-form">
       <div class="dialog-body">
         ${field('Display name', 'name', state.profile, 'required maxlength="80"')}
-        ${session?.owner ? `<div>${button('Create invite code', 'invite', 'plus')}<p class="section-note" id="invite-code"></p></div>` : ''}
         ${session ? `<div>${button('Import browser backup', 'choose-import', 'upload')}<input type="file" id="backup-import" accept="application/json,.json" hidden></div>` : button('Download browser backup', 'local-export', 'download')}
       </div>
       <div class="dialog-footer">${session ? button('Sign out', 'logout', null, 'push-left') : ''}${button('Cancel', 'close')}<button type="submit" class="button primary">Save name</button></div>
@@ -1315,12 +1366,117 @@ async function accountAction(action) {
       useServerState(await api('state'));
       dialog.close();
       render();
-    } else {
-      const { code } = await api('invite', {});
-      document.querySelector('#invite-code').textContent = `${code} · One use, expires in 24 hours.`;
     }
   } catch (error) {
     notify(error.message);
+  }
+}
+
+function showWorkspaces() {
+  const current = workspaces.find((item) => item.id === workspaceId);
+  if (!current) return;
+  showDialog('Workspaces', '', `
+    <div class="dialog-body workspace-dialog">
+      <div class="stack">${workspaces.map((item) => `<button type="button" class="button workspace-choice" data-action="workspace-open:${esc(item.id)}" ${item.id === workspaceId ? 'disabled aria-current="true"' : ''}>
+        ${icon(item.kind === 'personal' ? 'briefcase' : 'box')} ${esc(item.name)}
+        <small>${item.kind === 'personal' ? 'Private' : item.owner ? 'Shared · Owner' : 'Shared'}${item.id === workspaceId ? ' · Current' : ''}</small>
+      </button>`).join('')}</div>
+      ${current.kind === 'shared' && current.owner ? `<form id="workspace-invite" class="stack">
+        ${field(`Invite someone to ${current.name}`, 'email', '', 'type="email" required maxlength="160"')}
+        <div><button type="submit" class="button">Create invite link</button></div>
+        <label class="field" id="workspace-invite-result" hidden>Share this single-use link. It expires in 24 hours.
+          <input id="workspace-invite-link" readonly>
+        </label>
+      </form>` : ''}
+      <form id="workspace-create" class="stack">
+        ${field('New shared workspace', 'name', '', 'placeholder="Workspace name" required maxlength="80"')}
+        <div><button type="submit" class="button">Create shared workspace</button></div>
+      </form>
+      <form id="workspace-join" class="stack">
+        ${field('Join a shared workspace', 'invite', pendingInvite, 'placeholder="Invite code" required maxlength="100"')}
+        ${session.verified ? '' : `<div>${emailConfigured ? button('Send verification code', 'account-code') : '<p class="notice">Email verification is unavailable until a sender is configured.</p>'}</div>
+          <div data-email-code hidden>${field('Email verification code', 'otp', '', 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"')}</div>`}
+        <div><button type="submit" class="button primary" ${session.verified ? '' : 'disabled'}>Join workspace</button></div>
+      </form>
+      <p id="workspace-message" class="notice" role="status" hidden></p>
+    </div>
+    <div class="dialog-footer">${button('Done', 'close')}</div>`);
+}
+
+function showFormMessage(container, selector, message) {
+  const note = container.querySelector(selector);
+  if (!note) return;
+  note.textContent = message;
+  note.hidden = false;
+}
+
+async function requestEmailCode(trigger, signup) {
+  const form = trigger.closest('form');
+  const address = signup ? form.elements.email : null;
+  const container = signup ? form : dialog;
+  const message = signup ? '#auth-message' : '#workspace-message';
+  if (address && !address.reportValidity()) return;
+  trigger.disabled = true;
+  const email = address?.value.trim() || session?.email;
+  try {
+    const { challenge } = await api(signup ? 'register/code' : 'account/email-code', signup ? { email } : {});
+    if (!form.isConnected) return;
+    form.dataset.challenge = challenge;
+    form.querySelector('[data-email-code]').hidden = false;
+    form.querySelector('button[type="submit"]').disabled = false;
+    trigger.textContent = 'Resend email code';
+    showFormMessage(container, message, `Code sent to ${email}. It expires in 10 minutes.`);
+    form.elements.otp.focus();
+  } catch (error) {
+    if (form.isConnected) showFormMessage(container, message, error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+async function switchWorkspace(id, trigger) {
+  trigger.disabled = true;
+  try {
+    const data = await api('state', undefined, id);
+    if (!trigger.isConnected || !dialog.open) return;
+    useServerState(data);
+    dialog.close();
+    render();
+  } catch (error) {
+    if (trigger.isConnected) showFormMessage(dialog, '#workspace-message', error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+async function submitWorkspaceForm(form, trigger) {
+  const values = Object.fromEntries(new FormData(form));
+  trigger.disabled = true;
+  try {
+    if (form.id === 'workspace-invite') {
+      const { code } = await api('invite', values);
+      if (!form.isConnected) return;
+      const link = new URL(location.pathname, location.origin);
+      link.hash = `invite=${code}`;
+      const input = form.querySelector('#workspace-invite-link');
+      input.value = link.href;
+      form.querySelector('#workspace-invite-result').hidden = false;
+      input.focus();
+      input.select();
+      return;
+    }
+    const joining = form.id === 'workspace-join';
+    const data = await api(joining ? 'workspaces/join' : 'workspaces/create',
+      { ...values, challenge: form.dataset.challenge || '' });
+    if (joining) pendingInvite = '';
+    if (!form.isConnected || !dialog.open) return;
+    useServerState(data);
+    dialog.close();
+    render();
+  } catch (error) {
+    if (form.isConnected) showFormMessage(dialog, '#workspace-message', error.message);
+  } finally {
+    trigger.disabled = false;
   }
 }
 
@@ -1450,7 +1606,11 @@ document.addEventListener('click', (event) => {
     case 'profile': showProfile(); break;
     case 'sign-in': renderAuth(false); break;
     case 'join': renderAuth(true); break;
-    case 'logout': case 'invite': accountAction(action); break;
+    case 'logout': accountAction(action); break;
+    case 'workspaces': showWorkspaces(); break;
+    case 'workspace-open': switchWorkspace(argument, target); break;
+    case 'signup-code': requestEmailCode(target, true); break;
+    case 'account-code': requestEmailCode(target, false); break;
     case 'local-export': exportLocalRecords(); break;
     case 'choose-import': document.querySelector('#backup-import').click(); break;
   }
@@ -1542,9 +1702,14 @@ document.addEventListener('submit', async (event) => {
     const submitter = event.submitter;
     submitter.disabled = true;
     try {
-      await api(form.dataset.join === 'true' ? 'register' : 'login', Object.fromEntries(new FormData(form)));
-      useServerState(await api('state'));
+      const signup = form.dataset.join === 'true';
+      const auth = await api(signup ? 'register' : 'login', {
+        ...Object.fromEntries(new FormData(form)), challenge: form.dataset.challenge || '',
+      }, '');
+      useServerState(await loadWorkspaceState(auth.workspace || ''));
+      if (signup) pendingInvite = '';
       render();
+      if (pendingInvite) showWorkspaces();
     } catch (error) {
       const warning = form.querySelector('#auth-message');
       warning.textContent = error.message;
@@ -1562,6 +1727,9 @@ document.addEventListener('submit', async (event) => {
     } else persistEditor(false, event.submitter);
   }
   if (form.id === 'bill-batch-form') startBillBatch(form);
+  if (['workspace-invite', 'workspace-create', 'workspace-join'].includes(form.id)) {
+    submitWorkspaceForm(form, event.submitter);
+  }
   if (form.id === 'global-search') {
     search = form.elements.search.value;
     statusFilter = '';
@@ -1605,13 +1773,18 @@ dialog.addEventListener('close', () => {
     billBatch = undefined;
   }
 });
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  const openedInvite = readInviteFragment();
+  render();
+  if (openedInvite && session) showWorkspaces();
+});
 
 (async () => {
   if (serverMode) {
     try {
-      useServerState(await api('state'));
+      useServerState(await loadWorkspaceState());
       render();
+      if (pendingInvite && session) showWorkspaces();
     } catch {
       renderAuth(false, 'Billroom could not reach the server. Start server.py and open the address it prints.');
     }

@@ -21,3 +21,7 @@ services:
         sync: false
       - key: BILLROOM_SETUP_TOKEN
         sync: false
+      - key: BILLROOM_RESEND_API_KEY
+        sync: false
+      - key: BILLROOM_EMAIL_FROM
+        sync: false
