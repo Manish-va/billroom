@@ -75,6 +75,7 @@ let setupRequired = false;
 let transfer;
 const defaultPurchaseDates = new WeakSet();
 const confirmedPayments = new WeakSet();
+const rejectedBillFiles = new WeakMap();
 
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
@@ -386,7 +387,7 @@ function field(label, name, value = '', options = '') {
 
 function attachmentList(files, path, editable = false) {
   if (!files?.length) return '';
-  return `<div class="file-chips">${files.map((file, index) => `<button type="button" class="file-chip" data-action="preview:${path}.${index}">${icon('file')}${esc(file.name)}</button>${editable ? `<button type="button" class="file-chip remove-file" aria-label="Remove ${esc(file.name)}" data-action="remove-file:${path}.${index}">${icon('close')}</button>` : ''}`).join('')}</div>`;
+  return `<div class="file-chips">${files.map((file, index) => `<button type="button" class="file-chip" aria-label="View ${esc(file.name)}" data-action="preview:${path}.${index}">${icon('file')}<span>${esc(file.name)}</span><strong>View</strong></button>${editable ? `<button type="button" class="file-chip remove-file" aria-label="Remove ${esc(file.name)}" data-action="remove-file:${path}.${index}">${icon('close')}</button>` : ''}`).join('')}</div>`;
 }
 
 function fileField(label, path, files, accept = 'image/*,application/pdf') {
@@ -561,6 +562,7 @@ function showEditor() {
           <div class="field full">
             ${fileField('Bill photos or PDFs', 'bills', editor.bills)}
             ${editor.billNote ? `<div class="notice" role="${editor.billRejected ? 'alert' : 'status'}">${esc(editor.billNote)}</div>` : ''}
+            ${attachmentList(rejectedBillFiles.get(editor), 'rejected-bills')}
             ${serverMode && editor.bills?.length && !editor.billPending ? `<div>${button('Read attached bill', 'read-attached', 'scan')}</div>` : ''}
             ${evidencePrompt()}
           </div>
@@ -902,10 +904,12 @@ async function reviewBillFiles(bills, attach = true) {
   if (!bills?.length || draft.billPending) return;
   captureEditor();
   draft.billRejected = false;
+  rejectedBillFiles.delete(draft);
   const sizeInvalid = bills.some((file) => !file.id && (!file.size || file.size > 8 * 1024 * 1024));
   if (sizeInvalid || bills.length > 8) {
     draft.billRejected = true;
     draft.billNote = 'Choose up to eight bill images or PDFs, each no larger than 8 MB.';
+    if (attach) rejectedBillFiles.set(draft, bills);
     showEditor();
     return;
   }
@@ -923,6 +927,7 @@ async function reviewBillFiles(bills, attach = true) {
   draft.billPending = false;
   draft.billRejected = result.classification !== 'receipt';
   if (draft.billRejected) {
+    if (attach) rejectedBillFiles.set(draft, bills);
     const messages = {
       not_receipt: 'This does not look like a purchase bill. For a PhonePe or bank screenshot, use Add payment receipt in the Payment section.',
       unreadable: 'Billroom could not read a purchase bill in these files. Try a clearer photo or an unlocked PDF.',
@@ -1100,30 +1105,54 @@ function resolvePath(obj, path) {
 function clearPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = undefined;
+  previewReturn = undefined;
 }
 
-async function showPreview(path) {
+function closePreview() {
+  const restore = previewReturn;
+  clearPreview();
+  restore?.();
+}
+
+async function showPreview(path, trigger) {
   const fromEditor = Boolean(document.querySelector('#purchase-form'));
+  const purchase = editor;
+  const scrollTop = dialog.scrollTop;
   captureEditor();
-  const file = resolvePath(editor, path);
+  const file = resolvePath({ ...purchase, 'rejected-bills': rejectedBillFiles.get(purchase) }, path);
   if (!file) return;
-  let blob = file;
-  if (file.id) {
-    try {
-      const response = await fetch('/api/files/' + encodeURIComponent(file.id));
-      if (!response.ok) throw new Error();
-      blob = await response.blob();
-    } catch {
-      notify('The attachment could not be opened.');
-      return;
-    }
+  let blob;
+  trigger.disabled = true;
+  try {
+    blob = await attachmentFile(file);
+  } catch {
+    if (trigger.isConnected) notify('The attachment could not be opened.');
+    return;
+  } finally {
+    trigger.disabled = false;
   }
-  if (!dialog.open) return;
+  if (!dialog.open || !trigger.isConnected || editor !== purchase) return;
+  const isImage = file.type.startsWith('image/');
+  if (!isImage && blob.type !== 'application/pdf') blob = blob.slice(0, blob.size, 'application/pdf');
   clearPreview();
   previewUrl = URL.createObjectURL(blob);
-  previewReturn = fromEditor ? showEditor : () => showDetail(editor.id);
-  showDialog(file.name, '', `<div class="dialog-body">${file.type.startsWith('image/') ? `<img class="preview-image" src="${previewUrl}" alt="${esc(file.name)}">` : `<iframe class="preview-frame" title="PDF attachment" src="${previewUrl}"></iframe>`}</div>
+  previewReturn = () => {
+    if (fromEditor) showEditor();
+    else showDetail(purchase.id);
+    dialog.scrollTop = scrollTop;
+    dialog.querySelector(`[data-action="preview:${path}"]`)?.focus({ preventScroll: true });
+  };
+  showDialog(file.name, '', `<div class="dialog-body">${isImage ? `<img class="preview-image" alt="${esc(file.name)}"><p class="notice" id="preview-error" role="status" hidden>Your browser could not display this image. You can download the original file below.</p>` : `<iframe class="preview-frame" title="PDF attachment" src="${previewUrl}"></iframe>`}</div>
     <div class="dialog-footer">${button('Back', 'return-preview', null, 'push-left')}<a class="button" href="${previewUrl}" download="${esc(file.name)}">${icon('download')} Download</a></div>`);
+  if (isImage) {
+    const image = dialog.querySelector('.preview-image');
+    const error = dialog.querySelector('#preview-error');
+    image.addEventListener('error', () => {
+      image.hidden = true;
+      error.hidden = false;
+    }, { once: true });
+    image.src = previewUrl;
+  }
 }
 
 async function persistEditor(asDraft, trigger) {
@@ -1356,13 +1385,14 @@ document.addEventListener('click', (event) => {
       showEditor();
       break;
     }
-    case 'preview': showPreview(argument); break;
-    case 'return-preview': clearPreview(); previewReturn(); break;
+    case 'preview': showPreview(argument, target); break;
+    case 'return-preview': closePreview(); break;
     case 'receive': showTransfer(argument); break;
     case 'receive-back': backFromTransfer(); break;
     case 'copy-transfer': copyTransfer(); break;
     case 'close':
-      if (transfer) backFromTransfer();
+      if (previewReturn) closePreview();
+      else if (transfer) backFromTransfer();
       else if (pendingDeletion) cancelDeletion();
       else if (!billBatch?.saving) dialog.close();
       break;
@@ -1506,9 +1536,10 @@ document.addEventListener('keydown', (event) => {
   }
 });
 dialog.addEventListener('cancel', (event) => {
-  if (!transfer && !pendingDeletion && !billBatch?.saving) return;
+  if (!previewReturn && !transfer && !pendingDeletion && !billBatch?.saving) return;
   event.preventDefault();
-  if (transfer) backFromTransfer();
+  if (previewReturn) closePreview();
+  else if (transfer) backFromTransfer();
   else if (pendingDeletion) cancelDeletion();
 });
 dialog.addEventListener('close', () => {
