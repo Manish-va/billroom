@@ -10,11 +10,13 @@ python server.py
 
 Open [Billroom](http://127.0.0.1:8000) and create an account with an emailed verification code. The first account owns **Robotics**. The workspace button in the sidebar switches between **Personal**, **Robotics** if you are a member, and any other shared workspaces you create or join.
 
-**Personal** is visible only to your account. Members of a shared workspace can view its saved purchases and attachments. Only the creator can edit or delete a purchase, and drafts are visible only to their creator. To invite someone, open the workspace menu while in a shared workspace you own, enter their email, and share the invite link. The link is single-use, expires after 24 hours, and can only be accepted by an account verified at that email. Existing purchases from the original Billroom workspace are grouped under **Robotics**, with the original members retaining access.
+**Personal** is visible only to your account. Members of a shared workspace can view its saved purchases and attachments. Only the creator can edit or delete a purchase, and drafts are visible only to their creator. To invite someone, open the workspace menu while in a shared workspace you own, enter their email, and choose **Send invite by email** or **Create invite link**. The link is single-use, expires after 24 hours, and can only be accepted by an account verified at that email. Existing purchases from the original Billroom workspace are grouped under **Robotics**, with the original members retaining access.
 
 ### Verification emails
 
 Set `BILLROOM_RESEND_API_KEY` to a Resend sending key and `BILLROOM_EMAIL_FROM` to an address on a verified sending domain, such as `Billroom <receipts@example.com>`. For Render, add both values under the service's **Environment** tab. For local use, add them to the ignored `.env` file. Existing accounts can still sign in before email delivery is configured. [Resend sending domains](https://resend.com/docs/dashboard/domains/introduction)
+
+**Forgot password?** on the sign-in screen sends a single-use reset code to the verified account email. If you created your account before email verification was added, sign in with your current password and choose **Account settings → Verify email for password reset** first. After a password reset, sign in again with the new password. Existing sessions are signed out.
 
 On **Purchases**, tick the saved records you want to export. **Create Excel** downloads a workbook with Purchases, Items, and Payments sheets. **Create payment PDF** downloads the reimbursement status and balance for the selected purchases, followed by copies of any attached payment receipts. Use the reimbursement filter and the header checkbox to select visible purchases with the status you want.
 

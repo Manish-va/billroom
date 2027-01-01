@@ -150,7 +150,7 @@ async function loadWorkspaceState(preferred = '') {
   return data;
 }
 
-function renderAuth(join = authFirst, message = '') {
+function renderAuth(join = authFirst, message = '', email = '') {
   sidebar.hidden = true;
   topbar.hidden = true;
   main.classList.add('auth-main');
@@ -161,7 +161,7 @@ function renderAuth(join = authFirst, message = '') {
     ${pendingInvite ? '<p class="section-note">Use the email address that received your workspace invite.</p>' : ''}
     <form id="auth-form" data-join="${join}" class="stack">
       ${join ? field('Display name', 'name', '', 'required maxlength="80" autocomplete="name"') : ''}
-      ${field('Email', 'email', '', 'required type="email" maxlength="160" autocomplete="email"')}
+      ${field('Email', 'email', email, 'required type="email" maxlength="160" autocomplete="email"')}
       ${field('Password', 'password', '', `required type="password" maxlength="160" autocomplete="${join ? 'new-password' : 'current-password'}" ${join ? 'minlength="12"' : ''}`)}
       ${join && setupRequired ? field('Workspace setup code', 'setupToken', '', 'required maxlength="160" autocomplete="off"') : ''}
       ${join && !authFirst ? field('Workspace invite code (optional)', 'invite', pendingInvite, 'maxlength="100"') : ''}
@@ -170,8 +170,34 @@ function renderAuth(join = authFirst, message = '') {
       <p class="notice" role="alert" id="auth-message" ${message ? '' : 'hidden'}>${esc(message)}</p>
       <button type="submit" class="button primary" ${join ? 'disabled' : ''}>${join ? 'Create account' : 'Sign in'}</button>
     </form>
-    ${authFirst ? '' : button(join ? 'Back to sign in' : 'Create account', join ? 'sign-in' : 'join', null, 'text-button')}
+    ${authFirst ? '' : `<div class="evidence-actions">${button(join ? 'Back to sign in' : 'Create account', join ? 'sign-in' : 'join', null, 'text-button')}
+      ${join ? '' : button('Forgot password?', 'forgot-password', null, 'text-button')}</div>`}
     </section>`;
+}
+
+function renderPasswordReset(email) {
+  main.innerHTML = `<section class="auth-card">
+    <div class="brand auth-brand"><span class="brand-mark">${icon('receipt')}</span>Billroom</div>
+    <h1>Reset your password</h1>
+    <p class="section-note">Use the verified email address on your Billroom account.</p>
+    <form id="password-reset-form" class="stack">
+      ${field('Email', 'email', email, 'type="email" required maxlength="160" autocomplete="email"')}
+      <div>${emailConfigured ? button('Send reset code', 'reset-code') : '<p class="notice">Password reset is unavailable until an email sender is configured.</p>'}</div>
+      <div class="stack" data-email-code hidden>
+        ${emailCodeField('Password reset code')}
+        ${field('New password', 'password', '', 'type="password" required minlength="12" maxlength="160" autocomplete="new-password"')}
+        ${field('Confirm new password', 'confirmPassword', '', 'type="password" required minlength="12" maxlength="160" autocomplete="new-password"')}
+      </div>
+      <p class="notice" id="auth-message" role="status" hidden></p>
+      <button type="submit" class="button primary" disabled>Reset password</button>
+    </form>
+    ${button('Back to sign in', 'sign-in', null, 'text-button')}
+  </section>`;
+  main.querySelector('[name="email"]').focus();
+}
+
+function emailCodeField(label) {
+  return field(label, 'otp', '', 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"');
 }
 
 function encodeFile(file) {
@@ -1353,9 +1379,26 @@ function showProfile() {
     <form id="profile-form">
       <div class="dialog-body">
         ${field('Display name', 'name', state.profile, 'required maxlength="80"')}
+        ${session && !session.verified ? `<div>${button('Verify email for password reset', 'verify-email')}</div>` : ''}
         ${session ? `<div>${button('Import browser backup', 'choose-import', 'upload')}<input type="file" id="backup-import" accept="application/json,.json" hidden></div>` : button('Download browser backup', 'local-export', 'download')}
       </div>
       <div class="dialog-footer">${session ? button('Sign out', 'logout', null, 'push-left') : ''}${button('Cancel', 'close')}<button type="submit" class="button primary">Save name</button></div>
+    </form>`);
+}
+
+function showVerifyEmail() {
+  showDialog('Verify your email', session.email, `
+    <form id="verify-email-form">
+      <div class="dialog-body">
+        <p>Verify your email to enable password recovery.</p>
+        <div>${emailConfigured ? button('Send verification code', 'account-code') : '<p class="notice">Email verification is unavailable until a sender is configured.</p>'}</div>
+        <div class="stack" data-email-code hidden>
+          ${emailCodeField('Email verification code')}
+          ${field('Current password', 'currentPassword', '', 'type="password" required maxlength="160" autocomplete="current-password"')}
+        </div>
+        <p id="workspace-message" class="notice" role="status" hidden></p>
+      </div>
+      <div class="dialog-footer">${button('Back', 'profile')}<button type="submit" class="button primary" disabled>Verify email</button></div>
     </form>`);
 }
 
@@ -1383,7 +1426,10 @@ function showWorkspaces() {
       </button>`).join('')}</div>
       ${current.kind === 'shared' && current.owner ? `<form id="workspace-invite" class="stack">
         ${field(`Invite someone to ${current.name}`, 'email', '', 'type="email" required maxlength="160"')}
-        <div><button type="submit" class="button">Create invite link</button></div>
+        <div class="evidence-actions">
+          <button type="submit" class="button" value="link">Create invite link</button>
+          ${emailConfigured ? '<button type="submit" class="button primary" value="email">Send invite by email</button>' : '<span class="section-note">Email invites will be available once the sender is configured.</span>'}
+        </div>
         <label class="field" id="workspace-invite-result" hidden>Share this single-use link. It expires in 24 hours.
           <input id="workspace-invite-link" readonly>
         </label>
@@ -1395,7 +1441,10 @@ function showWorkspaces() {
       <form id="workspace-join" class="stack">
         ${field('Join a shared workspace', 'invite', pendingInvite, 'placeholder="Invite code" required maxlength="100"')}
         ${session.verified ? '' : `<div>${emailConfigured ? button('Send verification code', 'account-code') : '<p class="notice">Email verification is unavailable until a sender is configured.</p>'}</div>
-          <div data-email-code hidden>${field('Email verification code', 'otp', '', 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"')}</div>`}
+          <div class="stack" data-email-code hidden>
+            ${emailCodeField('Email verification code')}
+            ${field('Current password', 'currentPassword', '', 'type="password" required maxlength="160" autocomplete="current-password"')}
+          </div>`}
         <div><button type="submit" class="button primary" ${session.verified ? '' : 'disabled'}>Join workspace</button></div>
       </form>
       <p id="workspace-message" class="notice" role="status" hidden></p>
@@ -1410,22 +1459,26 @@ function showFormMessage(container, selector, message) {
   note.hidden = false;
 }
 
-async function requestEmailCode(trigger, signup) {
+async function requestEmailCode(trigger, purpose) {
   const form = trigger.closest('form');
-  const address = signup ? form.elements.email : null;
-  const container = signup ? form : dialog;
-  const message = signup ? '#auth-message' : '#workspace-message';
+  const account = purpose === 'account';
+  const address = account ? null : form.elements.email;
+  const container = account ? dialog : form;
+  const message = account ? '#workspace-message' : '#auth-message';
   if (address && !address.reportValidity()) return;
   trigger.disabled = true;
   const email = address?.value.trim() || session?.email;
   try {
-    const { challenge } = await api(signup ? 'register/code' : 'account/email-code', signup ? { email } : {});
+    const routes = { signup: 'register/code', account: 'account/email-code', reset: 'password/code' };
+    const { challenge } = await api(routes[purpose], account ? {} : { email });
     if (!form.isConnected) return;
     form.dataset.challenge = challenge;
     form.querySelector('[data-email-code]').hidden = false;
     form.querySelector('button[type="submit"]').disabled = false;
     trigger.textContent = 'Resend email code';
-    showFormMessage(container, message, `Code sent to ${email}. It expires in 10 minutes.`);
+    showFormMessage(container, message, purpose === 'reset'
+      ? 'If this address is verified on a Billroom account, a code will arrive by email. The code expires in 10 minutes.'
+      : `Code sent to ${email}. It expires in 10 minutes.`);
     form.elements.otp.focus();
   } catch (error) {
     if (form.isConnected) showFormMessage(container, message, error.message);
@@ -1450,17 +1503,22 @@ async function switchWorkspace(id, trigger) {
 }
 
 async function submitWorkspaceForm(form, trigger) {
+  if (form.dataset.saving) return;
+  form.dataset.saving = 'true';
   const values = Object.fromEntries(new FormData(form));
   trigger.disabled = true;
   try {
     if (form.id === 'workspace-invite') {
-      const { code } = await api('invite', values);
+      const byEmail = trigger.value === 'email';
+      const { code, emailSent } = await api('invite', { ...values, sendEmail: byEmail });
       if (!form.isConnected) return;
       const link = new URL(location.pathname, location.origin);
       link.hash = `invite=${code}`;
       const input = form.querySelector('#workspace-invite-link');
       input.value = link.href;
       form.querySelector('#workspace-invite-result').hidden = false;
+      showFormMessage(dialog, '#workspace-message', emailSent ? `Invite email sent to ${values.email}.` :
+        byEmail ? 'The email could not be sent. You can copy and share this invite link.' : 'Invite link ready to share.');
       input.focus();
       input.select();
       return;
@@ -1476,6 +1534,7 @@ async function submitWorkspaceForm(form, trigger) {
   } catch (error) {
     if (form.isConnected) showFormMessage(dialog, '#workspace-message', error.message);
   } finally {
+    delete form.dataset.saving;
     trigger.disabled = false;
   }
 }
@@ -1605,12 +1664,15 @@ document.addEventListener('click', (event) => {
     case 'menu': target.setAttribute('aria-expanded', String(sidebar.classList.toggle('open'))); break;
     case 'profile': showProfile(); break;
     case 'sign-in': renderAuth(false); break;
+    case 'forgot-password': renderPasswordReset(main.querySelector('#auth-form [name="email"]')?.value || ''); break;
     case 'join': renderAuth(true); break;
     case 'logout': accountAction(action); break;
     case 'workspaces': showWorkspaces(); break;
     case 'workspace-open': switchWorkspace(argument, target); break;
-    case 'signup-code': requestEmailCode(target, true); break;
-    case 'account-code': requestEmailCode(target, false); break;
+    case 'signup-code': requestEmailCode(target, 'signup'); break;
+    case 'account-code': requestEmailCode(target, 'account'); break;
+    case 'reset-code': requestEmailCode(target, 'reset'); break;
+    case 'verify-email': showVerifyEmail(); break;
     case 'local-export': exportLocalRecords(); break;
     case 'choose-import': document.querySelector('#backup-import').click(); break;
   }
@@ -1714,6 +1776,27 @@ document.addEventListener('submit', async (event) => {
       const warning = form.querySelector('#auth-message');
       warning.textContent = error.message;
       warning.hidden = false;
+    } finally {
+      submitter.disabled = false;
+    }
+  }
+  if (form.id === 'password-reset-form' || form.id === 'verify-email-form') {
+    const reset = form.id === 'password-reset-form';
+    const submitter = event.submitter;
+    const values = { ...Object.fromEntries(new FormData(form)), challenge: form.dataset.challenge || '' };
+    submitter.disabled = true;
+    try {
+      const data = await api(reset ? 'password/reset' : 'account/verify-email', values);
+      if (!form.isConnected) return;
+      if (reset) {
+        renderAuth(false, 'Password reset. Sign in with your new password.', values.email);
+      } else {
+        useServerState(data);
+        showProfile();
+        notify('Email verified. Password reset is enabled for your account.');
+      }
+    } catch (error) {
+      if (form.isConnected) showFormMessage(reset ? form : dialog, reset ? '#auth-message' : '#workspace-message', error.message);
     } finally {
       submitter.disabled = false;
     }

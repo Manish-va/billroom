@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS email_send_log (
     challenge TEXT PRIMARY KEY, email TEXT NOT NULL, sent INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS email_send_time ON email_send_log(sent);
+CREATE TABLE IF NOT EXISTS invite_send_log (
+    token TEXT PRIMARY KEY, sender_id INTEGER NOT NULL REFERENCES users(id),
+    email TEXT NOT NULL, sent INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invite_send_time ON invite_send_log(sent);
 """
 
 
@@ -117,7 +122,7 @@ def code_verifier(challenge, code):
     return hmac.new(secret, f"{challenge}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-def send_email_code(email, code):
+def send_email(email, subject, message):
     request = Request("https://api.resend.com/emails", method="POST", headers={
         "Authorization": f"Bearer {os.environ['BILLROOM_RESEND_API_KEY']}",
         "Content-Type": "application/json",
@@ -125,12 +130,30 @@ def send_email_code(email, code):
     }, data=json.dumps({
         "from": os.environ["BILLROOM_EMAIL_FROM"],
         "to": [email],
-        "subject": "Your Billroom verification code",
-        "text": f"Your Billroom verification code is {code}. It expires in 10 minutes.",
+        "subject": subject,
+        "text": message,
     }).encode())
     with urlopen(request, timeout=10) as response:
         response.read()
 
+
+def send_email_code(email, code):
+    send_email(email, "Your Billroom verification code",
+               f"Your Billroom verification code is {code}. It expires in 10 minutes.")
+
+
+def reserve_invite_email(db, token, sender_id, email, now):
+    db.execute("DELETE FROM invite_send_log WHERE sent <= ?", (now - 3600,))
+    sent = db.execute("""
+        SELECT COUNT(*) AS total,
+               COUNT(CASE WHEN sender_id = ? THEN 1 END) AS by_sender,
+               COUNT(CASE WHEN email = ? THEN 1 END) AS to_recipient
+        FROM invite_send_log
+    """, (sender_id, email)).fetchone()
+    if sent["total"] >= 60 or sent["by_sender"] >= 20 or sent["to_recipient"] >= 5:
+        return False
+    db.execute("INSERT INTO invite_send_log VALUES (?, ?, ?, ?)", (token, sender_id, email, now))
+    return True
 
 def prepare_code(db, email, purpose):
     now = int(time.time())

@@ -50,6 +50,7 @@ TRANSFER_BYTES = 24 * 1024 * 1024
 TRANSFER_LABELS = {"bill": "Bill images or PDFs", "product": "Product photos",
                    "payment": "Payment receipt images or PDFs"}
 AUTH_SLOTS = BoundedSemaphore(3)
+RESET_MAIL_SLOTS = BoundedSemaphore(3)
 EXPORT_SLOT = BoundedSemaphore(1)
 FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif",
               "image/avif", "image/heic", "image/heif", "image/bmp", "image/tiff"}
@@ -306,6 +307,72 @@ class BillroomHandler(BaseHTTPRequestHandler):
         return bool(workspaces.mail_configured() and re.fullmatch(r"[0-9]{6}", code) and
                     workspaces.consume_code(db, challenge, code, email, purpose))
 
+    def request_password_reset(self, db, body):
+        email = workspaces.normalize_email(text(body.get("email", ""), 160))
+        if not email:
+            raise Problem(400, "Enter a valid email address.")
+        if not workspaces.mail_configured():
+            raise Problem(503, "Password reset email is unavailable until the email sender is configured.")
+        challenge, code = workspaces.prepare_code(db, email, "password-reset")
+        account = db.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
+        if code and account and workspaces.verified_email(db, account) and RESET_MAIL_SLOTS.acquire(blocking=False):
+            def deliver():
+                try:
+                    workspaces.send_email(email, "Reset your Billroom password",
+                                          f"Your password reset code is {code}. It expires in 10 minutes. "
+                                          "If you did not request a reset, you can ignore this message.")
+                except (OSError, ValueError):
+                    self.log_error("Could not deliver a password reset email")
+                finally:
+                    RESET_MAIL_SLOTS.release()
+            Thread(target=deliver, daemon=True).start()
+        self.json_response(200, {"challenge": challenge or secrets.token_urlsafe(24)})
+
+    def reset_password(self, db, body):
+        email = workspaces.normalize_email(text(body.get("email", ""), 160))
+        password = body.get("password")
+        if not isinstance(password, str) or not 12 <= len(password) <= 160:
+            raise Problem(400, "Use a password between 12 and 160 characters.")
+        if body.get("confirmPassword") != password:
+            raise Problem(400, "The passwords do not match.")
+        changed = False
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            account = db.execute("SELECT id, email FROM users WHERE email = ?", (email,)).fetchone()
+            valid = self.consume_email_code(db, body, email, "password-reset")
+            if valid and account and workspaces.verified_email(db, account):
+                salt = secrets.token_hex(16)
+                hashed = password_hash(password, salt)
+                db.execute("UPDATE users SET salt = ?, password = ? WHERE id = ?", (salt, hashed, account["id"]))
+                db.execute("DELETE FROM email_codes WHERE email = ? AND purpose = 'password-reset'", (email,))
+                db.execute("DELETE FROM transfers WHERE session IN (SELECT token FROM sessions WHERE user_id = ?)",
+                           (account["id"],))
+                db.execute("DELETE FROM sessions WHERE user_id = ?", (account["id"],))
+                changed = True
+        if not changed:
+            raise Problem(400, "The reset code is incorrect or expired. Request a new code if needed.")
+        self.json_response(200, {"ok": True})
+
+    def verify_existing_email(self, db, body, user):
+        self.require_current_password(body, user)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            latest = self.current_user(db)
+            if not latest or latest["id"] != user["id"] or latest["password"] != user["password"]:
+                raise Problem(403, "Sign in again before verifying your email.")
+            verified = self.consume_email_code(db, body, user["email"], "account")
+            if verified:
+                workspaces.note_verified_email(db, user["id"], user["email"])
+        if not verified:
+            raise Problem(400, "The verification code is incorrect or expired. Request a new code if needed.")
+        self.state(db, user)
+
+    def require_current_password(self, body, user):
+        password = body.get("currentPassword")
+        if not isinstance(password, str) or not 12 <= len(password) <= 160 or not hmac.compare_digest(
+                password_hash(password, user["salt"]), user["password"]):
+            raise Problem(403, "Enter your current Billroom password to verify this email.")
+
     def claim_invite(self, db, code, email, user_id, now):
         invite = db.execute("""DELETE FROM workspace_invites
             WHERE token = ? AND email = ? AND expires > ? RETURNING workspace_id""",
@@ -332,6 +399,10 @@ class BillroomHandler(BaseHTTPRequestHandler):
         if not user or not hmac.compare_digest(hashed, user["password"]):
             raise Problem(401, "Email or password is incorrect.")
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT password FROM users WHERE id = ?", (user["id"],)).fetchone()
+            if not current or not hmac.compare_digest(user["password"], current["password"]):
+                raise Problem(401, "Email or password is incorrect.")
             cookie = self.create_session(db, user["id"])
         self.json_response(200, {"ok": True}, (cookie,))
 
@@ -657,6 +728,10 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 return self.send_code(db, workspaces.normalize_email(text(body.get("email", ""), 160)), "signup")
             if method == "POST" and path == "/api/login":
                 return self.login(db, body)
+            if method == "POST" and path == "/api/password/code":
+                return self.request_password_reset(db, body)
+            if method == "POST" and path == "/api/password/reset":
+                return self.reset_password(db, body)
             user = self.current_user(db)
             if method == "GET" and path == "/api/state" and not user:
                 return self.state(db, user)
@@ -680,12 +755,18 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 self.workspace = self.workspace_context(db, user, workspace_id)
                 return self.state(db, user)
             if method == "POST" and path == "/api/account/email-code":
-                return self.send_code(db, user["email"], "account")
+                return self.send_code(db, workspaces.normalize_email(user["email"]), "account")
+            if method == "POST" and path == "/api/account/verify-email":
+                return self.verify_existing_email(db, body, user)
             if method == "POST" and path == "/api/workspaces/join":
                 code = text(body.get("invite", ""), 100)
                 workspace_id = None
+                if not workspaces.verified_email(db, user):
+                    self.require_current_password(body, user)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    if not self.current_user(db):
+                        raise Problem(403, "Sign in again before joining.")
                     if workspaces.verified_email(db, user) or self.consume_email_code(db, body, user["email"], "account"):
                         workspaces.note_verified_email(db, user["id"], user["email"])
                         workspace_id = self.claim_invite(db, code, user["email"], user["id"], int(time.time()))
@@ -731,14 +812,30 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 if not email:
                     raise Problem(400, "Enter a valid email address for the invite.")
                 code = secrets.token_urlsafe(18)
+                token = digest(code)
                 now = int(time.time())
+                by_email = body.get("sendEmail") is True
+                if by_email and (not workspaces.mail_configured() or not (self.server.transfer_origin or "").startswith("https://")):
+                    raise Problem(503, "Email invites need a configured email sender and a public HTTPS Billroom address.")
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    if by_email and not workspaces.reserve_invite_email(db, token, user["id"], email, now):
+                        raise Problem(429, "Too many email invites. You can still create a link to share.")
                     db.execute("DELETE FROM workspace_invites WHERE expires <= ? OR (workspace_id = ? AND email = ?)",
                                (now, self.workspace["id"], email))
-                    db.execute("INSERT INTO workspace_invites VALUES (?, ?, ?, ?)",
-                               (digest(code), self.workspace["id"], email, now + 24 * 3600))
-                return self.json_response(201, {"code": code})
+                    db.execute("INSERT INTO workspace_invites VALUES (?, ?, ?, ?)", (token, self.workspace["id"], email, now + 24 * 3600))
+                sent = False
+                if by_email:
+                    link = f"{self.server.transfer_origin}/#invite={code}"
+                    try:
+                        workspaces.send_email(email, "You're invited to a Billroom workspace",
+                            f"{user['name']} invited you to join {self.workspace['name']} in Billroom.\n\n"
+                            f"Open this link and sign in or create an account with {email}:\n{link}\n\n"
+                            "This link works once and expires after 24 hours.")
+                        sent = True
+                    except (OSError, ValueError):
+                        self.log_error("Could not deliver a workspace invite email")
+                return self.json_response(201, {"code": code, "emailSent": sent})
             if method == "POST" and path == "/api/logout":
                 with db:
                     db.execute("DELETE FROM sessions WHERE token = ?", (digest(self.token()),))
