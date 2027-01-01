@@ -76,6 +76,7 @@ let transfer;
 const defaultPurchaseDates = new WeakSet();
 const confirmedPayments = new WeakSet();
 const rejectedBillFiles = new WeakMap();
+const paymentStatusEdited = new WeakSet();
 
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
@@ -198,22 +199,26 @@ function notify(message) {
 
 const paidOn = (purchase) => Math.round((purchase.payments || []).reduce((sum, payment) =>
   sum + (payment.reviewRequired ? 0 : Number(payment.amount || 0)), 0) * 100) / 100;
+const defaultPaid = (purchase, paid = paidOn(purchase)) => purchase.paymentOverride === 'paid_default' && !paid;
 const hasUnreviewedPayment = (purchase) => (purchase.payments || []).some((payment) =>
   payment.reviewRequired || (payment.receipts?.length && !payment.amount));
 function paymentStatus(purchase) {
-  if (purchase.paymentOverride === 'paid') return 'Paid';
   const paid = paidOn(purchase);
+  if (purchase.paymentOverride === 'paid' || defaultPaid(purchase, paid)) return 'Paid';
   if (!paid && purchase.paymentOverride === 'unpaid') return 'Unpaid';
   if (purchase.total && paid >= Number(purchase.total)) return 'Paid';
   if (paid > 0) return purchase.total ? 'Partial' : 'Payment recorded';
   if (hasUnreviewedPayment(purchase)) return 'Needs review';
   return purchase.total ? 'Unpaid' : 'No total';
 }
-const balance = (purchase) => purchase.paymentOverride === 'paid' ? 0 :
-  purchase.total ? Math.max(0, Math.round((Number(purchase.total) - paidOn(purchase)) * 100) / 100) : '';
+const balance = (purchase) => {
+  const paid = paidOn(purchase);
+  if (purchase.paymentOverride === 'paid' || defaultPaid(purchase, paid)) return 0;
+  return purchase.total ? Math.max(0, Math.round((Number(purchase.total) - paid) * 100) / 100) : '';
+};
 const recordedAmount = (purchase) => {
   const paid = paidOn(purchase);
-  return money(!paid && (purchase.paymentOverride === 'paid' || hasUnreviewedPayment(purchase)) ? '' : paid);
+  return money(!paid && (purchase.paymentOverride === 'paid' || defaultPaid(purchase, paid) || hasUnreviewedPayment(purchase)) ? '' : paid);
 };
 const pill = (status) => `<span class="pill ${status.toLowerCase().replaceAll(' ', '-')}">${esc(status)}</span>`;
 
@@ -528,7 +533,8 @@ function paymentSummary() {
       ${status !== 'Unpaid' && !paidOn(editor) ? button('Mark as unpaid', 'mark-payment:unpaid') : ''}
       ${editor.paymentOverride ? button('Use recorded payments', 'mark-payment:auto', null, 'text-button') : ''}
     </div></div>
-    <p class="section-note">Balance ${money(balance(editor))} · Recorded payments ${recordedAmount(editor)}</p>`;
+    <p class="section-note">Balance ${money(balance(editor))} · Recorded payments ${recordedAmount(editor)}</p>
+    ${defaultPaid(editor) ? '<p class="section-note">Paid by default for this uploaded bill. Recording a payment updates the status based on the amount paid.</p>' : ''}`;
 }
 
 function editorIsReading() {
@@ -836,10 +842,22 @@ function advanceBillBatch(outcome) {
 
 function openBillScan(bills) {
   editorTab = 'details';
-  editor = { ...blankPurchase(), bills: serverMode ? [] : bills, date: '' };
-  if (!serverMode) editor.scan = 'upload';
+  editor = { ...blankPurchase(), date: '' };
+  if (!serverMode) {
+    editor.scan = 'upload';
+    attachBills(editor, bills);
+  }
   showEditor();
   if (serverMode) reviewBillFiles(bills);
+}
+
+function attachBills(purchase, bills) {
+  if (!bills.length) return;
+  if (!purchase.bills?.length && !purchase.paymentOverride && !paymentStatusEdited.has(purchase) &&
+      !state.purchases.some((saved) => saved.id === purchase.id)) {
+    purchase.paymentOverride = 'paid_default';
+  }
+  purchase.bills = [...(purchase.bills || []), ...bills];
 }
 
 async function attachmentFile(file) {
@@ -937,7 +955,7 @@ async function reviewBillFiles(bills, attach = true) {
     draft.billNote = [messages[result.classification] || messages.unreadable,
       attach ? 'The files were not attached.' : 'The existing attachments are still in this purchase.'].join(' ');
   } else {
-    if (attach) draft.bills = [...(draft.bills || []), ...bills];
+    if (attach) attachBills(draft, bills);
     draft.billNote = applyBillSuggestions(draft, result);
   }
   showEditor();
@@ -1364,6 +1382,7 @@ document.addEventListener('click', (event) => {
     case 'mark-payment':
       captureEditor();
       if (argument !== 'unpaid' || !paidOn(editor)) {
+        paymentStatusEdited.add(editor);
         editor.paymentOverride = argument === 'auto' ? '' : argument;
         refreshPaymentSummary();
         dialog.querySelector('#editor-payment-summary button')?.focus();
@@ -1375,6 +1394,9 @@ document.addEventListener('click', (event) => {
       const path = argument.split('.');
       const index = Number(path.pop());
       resolvePath(editor, path.join('.')).splice(index, 1);
+      if (path[0] === 'bills' && !editor.bills.length && editor.paymentOverride === 'paid_default') {
+        editor.paymentOverride = '';
+      }
       if (path[0] === 'payments' && !editor.payments[path[1]].receipts.length) {
         const payment = editor.payments[path[1]];
         if (payment.reviewRequired) {
@@ -1459,7 +1481,8 @@ document.addEventListener('change', (event) => {
       return;
     }
     const owner = path.length ? resolvePath(editor, path.join('.')) : editor;
-    owner[key] = [...(owner[key] || []), ...files];
+    if (key === 'bills') attachBills(owner, files);
+    else owner[key] = [...(owner[key] || []), ...files];
     showEditor();
   }
 });

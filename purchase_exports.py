@@ -33,7 +33,8 @@ def payment_summary(purchase):
                Decimal(0))
     review = any(pay.get("reviewRequired") or (pay.get("receipts") and not pay.get("amount")) for pay in payments)
     override = purchase.get("paymentOverride")
-    if override == "paid":
+    marked_paid = override == "paid" or (override == "paid_default" and not paid)
+    if marked_paid:
         status, balance = "Paid", Decimal(0)
     else:
         balance = max(Decimal(0), total - paid) if total is not None else None
@@ -47,7 +48,7 @@ def payment_summary(purchase):
             status = "Needs review"
         else:
             status = "Unpaid" if total is not None else "No total"
-    recorded = None if not paid and (override == "paid" or review) else paid
+    recorded = None if not paid and (marked_paid or review) else paid
     return total, recorded, balance, status
 
 
@@ -218,9 +219,10 @@ def write_payment_pdf(purchases, load_proof):
             report.setFillColor(dark)
             report.setFont("ReceiptSans", 10)
             report.drawString(224, y, display(status, 10, 94))
-            if purchase.get("paymentOverride") == "paid":
+            override = purchase.get("paymentOverride")
+            if override == "paid" or (override == "paid_default" and recorded is None):
                 report.setFont("ReceiptSans", 8)
-                report.drawString(224, y - 12, "Marked manually")
+                report.drawString(224, y - 12, "Paid by default" if override == "paid_default" else "Marked manually")
                 report.setFont("ReceiptSans", 10)
             for end, value in zip((369, 448, 555), (total, recorded, balance)):
                 report.drawRightString(end, y, display_amount(value))

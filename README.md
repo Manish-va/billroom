@@ -36,6 +36,8 @@ In **Add purchase → Upload bills**, select up to 20 photos or PDFs from your d
 
 Both upload and manual entry lead to editable Details, Items, and Payment sections. Attach an optional payment screenshot or PDF on **Details**, or use the QR option on **Payment**. When OpenAI is configured, Billroom automatically suggests details from completed payments such as PhonePe or other UPI transactions. Billroom compares the payment amount to the bill total minus other recorded payments, including any partial payments. Choose **Confirm payment** to record the amount. An overpayment asks for separate confirmation. You can also **Mark as paid** without a receipt or return to the status calculated from recorded payments.
 
+New purchases with an uploaded bill start as **Paid**. You can choose **Mark as unpaid** or **Use recorded payments** in the **Payment** tab. Once you record a payment amount, Billroom uses the recorded amount to calculate the status unless you explicitly mark the purchase as paid.
+
 After reading a bill with physical items, Billroom offers an optional product photo step. Choose **Skip** to continue immediately. Ride, courier, and other service rows bypass that prompt. For an undocumented purchase, choose **No bill available** to add a product photo or proof of payment, or skip both.
 
 ## Move records from the browser-only version

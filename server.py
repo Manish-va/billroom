@@ -436,7 +436,7 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 "reference": text(record.get("reference", "")),
                 "notes": text(record.get("notes", ""), 5000),
                 "total": decimal(record.get("total", "")),
-                "paymentOverride": record["paymentOverride"] if record.get("paymentOverride") in ("paid", "unpaid") else "",
+                "paymentOverride": record["paymentOverride"] if record.get("paymentOverride") in ("paid", "unpaid", "paid_default") else "",
                 "bills": attachments(record.get("bills", [])),
                 "items": [{
                     "name": text(item.get("name", "")),
