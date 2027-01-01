@@ -58,6 +58,8 @@ let database;
 let view = 'overview';
 let search = '';
 let statusFilter = '';
+const pageSize = 10;
+const listPages = { purchases: 1, products: 1, payments: 1 };
 let editor;
 let editorTab = 'details';
 let billBatch;
@@ -284,6 +286,29 @@ function filteredPurchases() {
   });
 }
 
+function paginate(list, rows, label) {
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const page = Math.min(Math.max(1, listPages[list]), pageCount);
+  listPages[list] = page;
+  const start = (page - 1) * pageSize;
+  const end = Math.min(start + pageSize, rows.length);
+  const range = end === start + 1 ? end : `${start + 1}–${end}`;
+  const footer = rows.length ? `<div class="table-footer pagination">
+    <span>Showing ${range} of ${rows.length} ${rows.length === 1 ? label.slice(0, -1) : label}</span>
+    ${pageCount > 1 ? `<nav class="pagination-controls" aria-label="${label} pagination">
+      <button type="button" class="button" data-action="list-page:-1" ${page === 1 ? 'disabled' : ''}>Previous</button>
+      <span role="status">Page ${page} of ${pageCount}</span>
+      <button type="button" class="button" data-action="list-page:1" ${page === pageCount ? 'disabled' : ''}>Next</button>
+    </nav>` : ''}
+  </div>` : '';
+  return { entries: rows.slice(start, end), footer };
+}
+
+function purchaseResults() {
+  const { entries, footer } = paginate('purchases', filteredPurchases(), 'purchases');
+  return purchaseTable(entries, serverMode) + footer;
+}
+
 function renderPurchases() {
   return `${heading('Purchases', 'Find bills and open the products and payments linked to them.', button('Add purchase', 'add', 'plus', 'primary'))}
     <div class="stack">
@@ -295,18 +320,21 @@ function renderPurchases() {
           ${button('Create Excel', 'download-report:xlsx', 'download')}
           ${button('Create payment PDF', 'download-report:pdf', 'download')}
         </div>` : ''}
-        <div id="purchase-results">${purchaseTable(filteredPurchases(), serverMode)}</div></section>
+        <div id="purchase-results">${purchaseResults()}</div></section>
     </div>`;
 }
 
 function renderProducts() {
-  const rows = state.purchases.flatMap((purchase) => purchase.items.map((item) => `<tr><td><div class="name-cell">${tile('box', 'purple')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(item.name)}</strong></button></div></td><td>${esc(item.quantity)} ${esc(item.unit || '')}</td><td>${esc(purchase.shop || '—')}</td><td>${formatDate(purchase.date)}</td><td>${esc(purchase.addedBy)}</td></tr>`)).join('');
-  return `${heading('Products', 'See what was purchased and open its linked bill.')}<section class="panel"><div class="table-scroll"><table aria-label="Products"><thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Shop</th><th scope="col">Purchase date</th><th scope="col">Added by</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No products yet.</td></tr>'}</tbody></table></div></section>`;
+  const products = state.purchases.flatMap((purchase) => purchase.items.map((item) => ({ purchase, item })));
+  const { entries, footer } = paginate('products', products, 'products');
+  const rows = entries.map(({ purchase, item }) => `<tr><td><div class="name-cell">${tile('box', 'purple')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(item.name)}</strong></button></div></td><td>${esc(item.quantity)} ${esc(item.unit || '')}</td><td>${esc(purchase.shop || '—')}</td><td>${formatDate(purchase.date)}</td><td>${esc(purchase.addedBy)}</td></tr>`).join('');
+  return `${heading('Products', 'See what was purchased and open its linked bill.')}<section class="panel"><div class="table-scroll"><table aria-label="Products"><thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Shop</th><th scope="col">Purchase date</th><th scope="col">Added by</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No products yet.</td></tr>'}</tbody></table></div>${footer}</section>`;
 }
 
 function renderPayments() {
-  const rows = state.purchases.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(reimbursementLabel(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
-  return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div></section>`;
+  const { entries, footer } = paginate('payments', state.purchases, 'purchases');
+  const rows = entries.map((purchase) => `<tr><td><div class="name-cell">${tile('card', 'green')}<button class="row-link" type="button" data-action="purchase:${purchase.id}"><strong>${esc(purchase.shop || 'Untitled purchase')}</strong><small>${esc(purchase.reference || 'No bill number')}</small></button></div></td><td class="amount">${money(purchase.total)}</td><td class="amount">${recordedAmount(purchase)}</td><td class="amount">${money(balance(purchase))}</td><td>${pill(reimbursementLabel(purchase))}</td><td>${button('Edit payments', `payment-edit:${purchase.id}`)}</td></tr>`).join('');
+  return `${heading('Payments', 'Review balances and attach proof of payment.')}<section class="panel"><div class="table-scroll"><table aria-label="Payments"><thead><tr><th scope="col">Purchase</th><th scope="col">Bill total</th><th scope="col">Amount paid</th><th scope="col">Balance</th><th scope="col">Reimbursement</th><th scope="col"><span aria-label="Edit payments"></span></th></tr></thead><tbody>${rows || '<tr><td colspan="6">No payments to show yet.</td></tr>'}</tbody></table></div>${footer}</section>`;
 }
 
 function render() {
@@ -341,8 +369,17 @@ function syncPurchaseSelection() {
 }
 
 function renderPurchaseResults() {
-  document.querySelector('#purchase-results').innerHTML = purchaseTable(filteredPurchases(), serverMode);
+  document.querySelector('#purchase-results').innerHTML = purchaseResults();
   syncPurchaseSelection();
+}
+
+function moveListPage(direction) {
+  if (!Object.hasOwn(listPages, view)) return;
+  listPages[view] += direction;
+  if (view === 'purchases') renderPurchaseResults();
+  else render();
+  const nextControl = main.querySelector(`[data-action="list-page:${direction}"]:enabled`);
+  (nextControl || main.querySelector('.pagination-controls button:enabled'))?.focus();
 }
 
 async function downloadReport(format) {
@@ -1407,6 +1444,7 @@ document.addEventListener('click', (event) => {
       break;
     case 'export': exportCsv(); break;
     case 'download-report': downloadReport(argument); break;
+    case 'list-page': moveListPage(Number(argument)); break;
     case 'clear-purchase-selection': selectedPurchases.clear(); syncPurchaseSelection(); break;
     case 'menu': target.setAttribute('aria-expanded', String(sidebar.classList.toggle('open'))); break;
     case 'profile': showProfile(); break;
@@ -1422,6 +1460,7 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.id === 'status-filter') {
     statusFilter = input.value;
+    listPages.purchases = 1;
     renderPurchaseResults();
   }
   if (input.id === 'editor-reimbursement') {
@@ -1429,9 +1468,9 @@ document.addEventListener('change', (event) => {
     refreshPaymentSummary();
   }
   if (input.id === 'select-visible-purchases') {
-    for (const purchase of filteredPurchases()) {
-      if (input.checked) selectedPurchases.add(purchase.id);
-      else selectedPurchases.delete(purchase.id);
+    for (const checkbox of main.querySelectorAll('[data-select-purchase]')) {
+      if (input.checked) selectedPurchases.add(checkbox.dataset.selectPurchase);
+      else selectedPurchases.delete(checkbox.dataset.selectPurchase);
     }
     syncPurchaseSelection();
   }
@@ -1481,6 +1520,7 @@ document.addEventListener('change', (event) => {
 document.addEventListener('input', (event) => {
   if (event.target.id === 'purchase-search') {
     search = event.target.value;
+    listPages.purchases = 1;
     topbar.querySelector('input').value = search;
     renderPurchaseResults();
   }
@@ -1525,6 +1565,7 @@ document.addEventListener('submit', async (event) => {
   if (form.id === 'global-search') {
     search = form.elements.search.value;
     statusFilter = '';
+    listPages.purchases = 1;
     if (view === 'purchases') render();
     else location.hash = 'purchases';
   }

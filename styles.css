@@ -132,6 +132,8 @@ tr:last-child td { border-bottom: 0; }
 .pill.needs-review { background: #fff0da; color: #8d5718; }
 .amount { font-weight: 800; font-variant-numeric: tabular-nums; }
 .table-footer { padding: 12px 18px; border-top: 1px solid #eef0f4; color: var(--muted); font-size: 12px; }
+.pagination, .pagination-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pagination { justify-content: space-between; }
 .empty { padding: 39px 20px; text-align: center; color: var(--muted); font-size: 14px; }
 .empty p { margin: 8px 0 16px; }
 .stack { display: grid; gap: 16px; }
