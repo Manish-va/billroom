@@ -174,9 +174,10 @@ def decode_file(file):
     return name, mime, blob
 
 
-def record_json(row):
+def record_json(row, viewer_id):
     body = json.loads(row["body"])
-    body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"], editedBy=row["editor_name"])
+    body.update(id=row["id"], revision=row["revision"], addedBy=row["author_name"],
+                editedBy=row["editor_name"], canDelete=row["author"] == viewer_id)
     return body
 
 
@@ -297,8 +298,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
         """).fetchall()
         self.json_response(200, {
             "user": {"name": user["name"], "email": user["email"], "owner": bool(user["owner"])},
-            "purchases": [record_json(row) for row in records if not row["draft"]],
-            "drafts": [record_json(row) for row in records if row["draft"]],
+            "purchases": [record_json(row, user["id"]) for row in records if not row["draft"]],
+            "drafts": [record_json(row, user["id"]) for row in records if row["draft"]],
             "scanner": bool(os.environ.get("OPENAI_API_KEY")),
             "release": os.environ.get("RENDER_GIT_COMMIT"),
         })
@@ -482,6 +483,28 @@ class BillroomHandler(BaseHTTPRequestHandler):
                     raise Problem(502, "File storage could not save this attachment. Try again.")
         self.state(db, user)
 
+    def delete_record(self, db, user, payload):
+        record_id = text(payload.get("id", ""), 80)
+        if not SAFE_ID.fullmatch(record_id):
+            raise Problem(400, "Invalid purchase ID.")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            record = db.execute("SELECT author, revision FROM records WHERE id = ?", (record_id,)).fetchone()
+            if record:
+                if record["author"] != user["id"]:
+                    raise Problem(403, "Only the purchase creator can delete it.")
+                if payload.get("revision") != record["revision"]:
+                    raise Problem(409, "This purchase changed. Refresh before deleting it.")
+                if self.server.storage:
+                    db.execute("""
+                        INSERT INTO storage_cleanup (id)
+                        SELECT id FROM attachments WHERE record_id = ?
+                        ON CONFLICT (id) DO NOTHING
+                    """, (record_id,))
+                db.execute("DELETE FROM attachments WHERE record_id = ?", (record_id,))
+                db.execute("DELETE FROM records WHERE id = ?", (record_id,))
+        self.state(db, user)
+
     def handle_route(self, method):
         host = self.headers.get("Host", "").lower()
         if host not in self.server.allowed_hosts:
@@ -535,6 +558,8 @@ class BillroomHandler(BaseHTTPRequestHandler):
                 return self.respond(200, content, file["mime"], (("Content-Disposition", disposition),))
             if method == "POST" and path == "/api/save":
                 return self.save_record(db, user, body)
+            if method == "POST" and path == "/api/delete":
+                return self.delete_record(db, user, body)
             if method == "POST" and path == "/api/profile":
                 name = text(body.get("name", ""), 80)
                 if not name:

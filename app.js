@@ -60,6 +60,7 @@ let search = '';
 let statusFilter = '';
 let editor;
 let editorTab = 'details';
+let pendingDeletion;
 let toastTimer;
 let previewUrl;
 let previewReturn;
@@ -446,6 +447,7 @@ function editorIsReading() {
 function showEditor() {
   const formTop = dialog.scrollTop;
   const existing = state.purchases.some((purchase) => purchase.id === editor.id);
+  const ownDraft = editor.canDelete && state.drafts.some((draft) => draft.id === editor.id);
   const names = new Set(state.purchases.flatMap((purchase) => purchase.items.map((item) => item.name)));
   showDialog(editorTitle(), '', `
     <form id="purchase-form" novalidate>
@@ -481,12 +483,12 @@ function showEditor() {
           ${editor.payments.map(paymentFields).join('')}
         </fieldset>
       </div>
-      <div class="dialog-footer">${!existing ? button('Save draft', 'save-draft', 'file', 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
+      <div class="dialog-footer">${ownDraft ? button('Delete draft', `delete-start:${editor.id}`, null, 'danger-text push-left') : ''}${!existing ? button('Save draft', 'save-draft', 'file', ownDraft ? '' : 'push-left') : ''}${button('Cancel', 'close')}<button class="button primary" type="submit">Save purchase</button></div>
     </form>`);
   dialog.scrollTop = formTop;
   openEditorTab(editorTab);
   if (editorIsReading()) {
-    dialog.querySelectorAll('[data-action="save-draft"], [data-action^="receive:"], [data-action^="preview:"], [data-action^="remove-file:bills."], button[type="submit"]').forEach((control) => {
+    dialog.querySelectorAll('[data-action="save-draft"], [data-action^="receive:"], [data-action^="preview:"], [data-action^="remove-file:bills."], [data-action^="delete-start:"], button[type="submit"]').forEach((control) => {
       control.disabled = true;
     });
   }
@@ -859,7 +861,55 @@ function showDetail(id) {
       <div class="detail-list"><h3>Products</h3>${purchase.items.map((item, index) => `<article><strong>${esc(item.name)}</strong><p>${esc(item.quantity)} ${esc(item.unit || '')}${item.price ? ` · ${money(item.price)} each` : ''}</p>${attachmentList(item.photos, `items.${index}.photos`)}</article>`).join('')}</div>
       <div class="detail-list"><h3>Payments</h3>${purchase.payments.map((payment, index) => `<article><strong>${money(payment.amount)} · ${esc(payment.method || 'Payment')}</strong>${payment.reviewRequired ? ` ${pill('Needs review')}` : ''}<p>${formatDate(payment.date)}${payment.reference ? ` · ${esc(payment.reference)}` : ''}</p>${attachmentList(payment.receipts, `payments.${index}.receipts`)}</article>`).join('') || '<p class="section-note">No payments recorded.</p>'}</div>
     </div>
-    <div class="dialog-footer">${button('Close', 'close')}${button('Edit purchase', `edit:${id}`, null, 'primary')}</div>`);
+    <div class="dialog-footer">${purchase.canDelete ? button('Delete purchase', `delete-start:${id}`, null, 'danger-text push-left') : ''}${button('Close', 'close')}${button('Edit purchase', `edit:${id}`, null, 'primary')}</div>`);
+}
+
+function startDeletion(id) {
+  const draft = state.drafts.find((entry) => entry.id === id);
+  const record = draft || state.purchases.find((entry) => entry.id === id);
+  if (!record?.canDelete) return;
+  if (draft) captureEditor();
+  const label = draft ? 'draft' : 'purchase';
+  pendingDeletion = { id, revision: record.revision, draft: Boolean(draft), scrollTop: dialog.scrollTop };
+  showDialog(`Delete ${label}?`, record.shop || '', `
+    <div class="dialog-body"><p>This permanently deletes the ${label} and its attachments.</p>
+      <p id="delete-error" class="notice" role="alert" hidden></p></div>
+    <div class="dialog-footer">${button('Cancel', 'delete-cancel')}${button(`Delete ${label}`, 'delete-confirm', null, 'danger')}</div>`);
+  dialog.querySelector('[data-action="delete-cancel"]').focus();
+}
+
+function cancelDeletion() {
+  if (!pendingDeletion || pendingDeletion.busy) return;
+  const { id, draft, scrollTop } = pendingDeletion;
+  pendingDeletion = undefined;
+  if (draft) showEditor();
+  else showDetail(id);
+  dialog.scrollTop = scrollTop;
+  dialog.querySelector(`[data-action="delete-start:${id}"]`)?.focus({ preventScroll: true });
+}
+
+async function confirmDeletion() {
+  const deletion = pendingDeletion;
+  if (!deletion || deletion.busy) return;
+  deletion.busy = true;
+  const controls = dialog.querySelectorAll('button');
+  controls.forEach((control) => { control.disabled = true; });
+  try {
+    useServerState(await api('delete', { id: deletion.id, revision: deletion.revision }));
+    pendingDeletion = undefined;
+    dialog.close();
+    render();
+    notify(deletion.draft ? 'Draft deleted.' : 'Purchase deleted.');
+  } catch (error) {
+    const message = dialog.querySelector('#delete-error');
+    if (dialog.open && message) {
+      message.textContent = error.message;
+      message.hidden = false;
+    }
+  } finally {
+    deletion.busy = false;
+    controls.forEach((control) => { control.disabled = false; });
+  }
 }
 
 function openEditor(id, focusPayments = false) {
@@ -1042,6 +1092,9 @@ document.addEventListener('click', (event) => {
       showEditor();
       break;
     case 'purchase': showDetail(argument); break;
+    case 'delete-start': startDeletion(argument); break;
+    case 'delete-cancel': cancelDeletion(); break;
+    case 'delete-confirm': confirmDeletion(); break;
     case 'draft': openEditor(argument); break;
     case 'edit': openEditor(argument); break;
     case 'payment-edit': openEditor(argument, true); break;
@@ -1131,6 +1184,7 @@ document.addEventListener('click', (event) => {
     case 'copy-transfer': copyTransfer(); break;
     case 'close':
       if (transfer) backFromTransfer();
+      else if (pendingDeletion) cancelDeletion();
       else dialog.close();
       break;
     case 'export': exportCsv(); break;
@@ -1241,14 +1295,16 @@ document.addEventListener('keydown', (event) => {
   }
 });
 dialog.addEventListener('cancel', (event) => {
-  if (!transfer) return;
+  if (!transfer && !pendingDeletion) return;
   event.preventDefault();
-  backFromTransfer();
+  if (transfer) backFromTransfer();
+  else cancelDeletion();
 });
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
     clearPreview();
     abandonTransfer();
+    pendingDeletion = undefined;
   }
 });
 window.addEventListener('hashchange', render);

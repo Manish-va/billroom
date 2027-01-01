@@ -10,6 +10,8 @@ python server.py
 
 Open [Billroom](http://127.0.0.1:8000) and create the first account. That account owns the workspace. From **Account settings**, create a one-use invite code for another person. A signed-in account supplies the name shown on a new purchase or edit.
 
+Workspace members share access to purchases. Only the account that originally created a purchase or draft can delete it. Open the record and choose **Delete purchase** or **Delete draft**. Billroom asks for confirmation before removing the record and its attachments.
+
 The database and attached files are stored in `.billroom/billroom.sqlite3`. Stop the server before copying the database for a backup. Use `--data-dir` to choose a different storage directory or `--port` to change the port.
 
 The built-in server listens on this PC. Access from other devices requires a separately configured HTTPS host or reverse proxy. When using a trusted HTTPS proxy on the same PC, preserve the public Host header and set `BILLROOM_PUBLIC_HOST` to the public host and `BILLROOM_SECURE_COOKIE=1` before starting Billroom.
